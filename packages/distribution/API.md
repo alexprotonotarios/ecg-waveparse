@@ -9,7 +9,7 @@
 | Interpreter evidence | `await getEvidence(runId)` | `get_evidence(run_id)` / `await get_evidence_async(run_id)` |
 | Review | `await review(runId, {decision, reviewer, notes, confirmations?})` | `review(run_id, decision=..., reviewer=..., notes=..., confirmations=None)` / async equivalent |
 
-Inputs: local PNG/JPEG/WebP/single-frame TIFF paths, at most 50 MB, 80 million
+Inputs: local PNG/JPEG/WebP/single-frame TIFF/PDF paths, at most 50 MB, 80 million
 decoded pixels and 32,768 pixels on either edge. Source decoding and capture
 preflight run before admission. Unsupported devices, protocol versions and timeout
 bounds are rejected. Result JSON keeps the engine's fields, with schema version,

@@ -54,9 +54,31 @@ def main() -> None:
     ap.add_argument("--out-dir", required=True, help="Output directory for digitized exports.")
     ap.add_argument("--device", default="auto", help="Compute device: auto, cpu, mps, cuda.")
     ap.add_argument("--rectifier-weights", default=None, help="Optional explicit path to rectifier .pt.")
-    ap.add_argument("--decoder-weights", default=None, help="Optional explicit path to decoder .pt.")
-    ap.add_argument("--paper-speed-mm-s", type=float, default=None, help="Override paper speed (e.g. 25 or 50).")
-    ap.add_argument("--gain-mm-mv", type=float, default=None, help="Override voltage gain (e.g. 5, 10, or 20).")
+    ap.add_argument(
+        "--decoder-weights",
+        default=None,
+        help=(
+            "Optional explicit path to lead decoder .pt (required to opt into a non-default/legacy checkpoint). "
+            "Defaults strictly to Stage-2 V2e decoder "
+            "(`v3/lead-decoder-v2e-stage2-v7b/waveparse-v2e-stage2-v7b-step2400-fp16.pt`, 54.2 MB fp16, "
+            "resolved under WAVEPARSE_CLEANROOM_WEIGHTS_DIR or /Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1); "
+            "no automatic fallback."
+        ),
+    )
+    ap.add_argument(
+        "--crop-aligner-weights",
+        default=None,
+        help=(
+            "Optional explicit path to crop timing aligner .pt (required to opt into a non-default/legacy checkpoint). "
+            "Defaults strictly to V7b pure-dx aligner "
+            "(`v3/self-align-v7b-puredx/waveparse-self-align-v7b-bestd0-fp16.pt`, 7.2 MB fp16, resolved "
+            "under WAVEPARSE_CLEANROOM_WEIGHTS_DIR or /Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1); "
+            "no automatic fallback."
+        ),
+    )
+    ap.add_argument("--fullrow-timing-weights", default=None, help="Optional explicit path to full-row timing .pt.")
+    ap.add_argument("--paper-speed-mm-s", type=float, default=None, help="Override paper speed (e.g. 25 or 50); auto-detected if omitted.")
+    ap.add_argument("--gain-mm-mv", type=float, default=None, help="Override voltage gain (e.g. 5, 10, or 20); auto-detected if omitted.")
     ap.add_argument(
         "--render-layout",
         choices=["3x4_r1", "6x2", "12x1", "cabrera"],
@@ -157,16 +179,22 @@ def main() -> None:
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
     # Path 2: 100% MIT Clean-Room Neural Pipeline (any layout, flatbed or curved phone photo)
-    speed = float(args.paper_speed_mm_s) if args.paper_speed_mm_s is not None else 25.0
-    gain = float(args.gain_mm_mv) if args.gain_mm_mv is not None else 10.0
-    eff_fs = 500.0 * (speed / 25.0)
-
     cr = WaveParseCleanRoomDigitizer(
         rectifier_weights=Path(args.rectifier_weights) if args.rectifier_weights else None,
         decoder_weights=Path(args.decoder_weights) if args.decoder_weights else None,
+        crop_aligner_weights=Path(args.crop_aligner_weights) if args.crop_aligner_weights else None,
+        fullrow_timing_weights=Path(args.fullrow_timing_weights) if args.fullrow_timing_weights else None,
         device=args.device,
     )
-    rect_r, det, dig = cr.digitize(rgb, paper_speed_mm_s=speed, gain_mm_mv=gain)
+    rect_r, det, dig = cr.digitize(
+        rgb,
+        paper_speed_mm_s=args.paper_speed_mm_s,
+        gain_mm_mv=args.gain_mm_mv,
+        auto_calibrate=True,
+    )
+    speed = float(dig.metadata.get("paperSpeedMmPerSecond", 25.0))
+    gain = float(dig.metadata.get("gainMmPerMv", 10.0))
+    eff_fs = float(dig.metadata.get("effectiveSampleRateHz", 500.0 * (speed / 25.0)))
 
     write_leads_csv(out_dir / "canonical-uv.csv", dig.leads_uv, sample_rate_hz=eff_fs)
     write_leads_csv(out_dir / "confidence.csv", dig.confidence, sample_rate_hz=eff_fs)
@@ -183,23 +211,19 @@ def main() -> None:
         short_ii_uv=dig.short_ii_uv,
         title=f"{in_path.name} (WaveParse Clean-Room MIT {det.layout_name} -> {args.render_layout})",
     )
-    cal_dict = {
-        "paperSpeedMmPerSecond": speed,
-        "gainMmPerMv": gain,
-        "effectiveSampleRateHz": eff_fs,
-        "pxPerMmX": round(det.px_per_mm_x, 4),
-        "pxPerMmY": round(det.px_per_mm_y, 4),
-        "calibrationSource": "cleanroom_tps_grid",
-        "confidence": 1.0 if (rect_r and rect_r.was_dewarped) else 0.9,
-        "conflict": False,
-        "warnings": [],
-    }
+    cal_dict = dict(dig.metadata.get("calibration") or {})
+    cal_dict.setdefault("paperSpeedMmPerSecond", speed)
+    cal_dict.setdefault("gainMmPerMv", gain)
+    cal_dict.setdefault("effectiveSampleRateHz", eff_fs)
+    cal_dict["pxPerMmX"] = round(det.px_per_mm_x, 4)
+    cal_dict["pxPerMmY"] = round(det.px_per_mm_y, 4)
     cq = compute_cleanroom_clinical_quality(
         dig,
         layout=det.layout_name,
         was_dewarped=bool(rect_r and rect_r.was_dewarped),
         phase_pixels=rect_r.intersections_meshed if rect_r else 0,
         sample_rate_hz=eff_fs,
+        calibration=cal_dict,
     )
     if args.export_wfdb:
         write_wfdb_record(dig.leads_uv, out_dir, record_name="digitized_ecg", sample_rate_hz=eff_fs)

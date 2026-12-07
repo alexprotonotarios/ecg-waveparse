@@ -122,13 +122,15 @@ def estimate_grid_px_per_mm(rgb: np.ndarray) -> tuple[float, float]:
     roi = grid_img[y0:y1, x0:x1]
 
     def _axis_px_per_mm(profile: np.ndarray, total_len_px: int, is_x: bool) -> float:
-        p = profile - np.mean(profile)
+        p = profile.astype(np.float64) - np.mean(profile)
         k = max(5, int(round(len(p) / 25)) | 1)
         trend = cv2.GaussianBlur(p.reshape(1, -1), (k, 1), 0).ravel()
         p = p - trend
+        # 16x zero-padded FFT + parabolic peak interpolation -> <0.01% scale error even when 1-mm lines are faint!
+        n_fft = 1 << int(np.ceil(np.log2(max(len(p) * 16, 1024))))
         win = np.hanning(len(p))
-        spec = np.abs(np.fft.rfft(p * win))
-        freqs = np.fft.rfftfreq(len(p), d=1.0)  # cycles per pixel
+        spec = np.abs(np.fft.rfft(p * win, n=n_fft))
+        freqs = np.fft.rfftfreq(n_fft, d=1.0)  # cycles per pixel
 
         # Standard ECG sheet width is ~230..300 mm (46..60 major squares -> P_5mm in [W/72, W/32]).
         # Height varies by layout (160..320 mm -> P_5mm in [H/75, H/25]).
@@ -139,30 +141,37 @@ def estimate_grid_px_per_mm(rgb: np.ndarray) -> tuple[float, float]:
             return total_len_px / 250.0
         idxs = np.flatnonzero(valid)
         best_score = -1.0
-        best_f5 = float(freqs[idxs[0]])
+        best_idx = int(idxs[0])
         for idx in idxs:
-            f5 = float(freqs[idx])
             s1 = float(spec[idx])
-            i5 = int(round(idx * 5))
-            s5 = float(spec[i5]) if i5 < len(spec) else 0.0
-            score = s1 + 0.6 * s5
+            s2 = float(spec[idx * 2]) if idx * 2 < len(spec) else 0.0
+            s5 = float(spec[idx * 5]) if idx * 5 < len(spec) else 0.0
+            score = s1 + 0.35 * s2 + 0.55 * s5
             if score > best_score:
                 best_score = score
-                best_f5 = f5
+                best_idx = int(idx)
 
-        p5 = 1.0 / best_f5
+        if 1 <= best_idx < len(spec) - 1:
+            y_l, y_c, y_r = spec[best_idx - 1], spec[best_idx], spec[best_idx + 1]
+            denom = y_l - 2.0 * y_c + y_r
+            delta = 0.5 * (y_l - y_r) / denom if abs(denom) > 1e-12 else 0.0
+            best_f5 = (best_idx + float(np.clip(delta, -0.5, 0.5))) / float(n_fft)
+        else:
+            best_f5 = float(freqs[best_idx])
+
+        p5 = 1.0 / max(best_f5, 1e-9)
         px_mm = p5 / 5.0
         f1_nom = 5.0 * best_f5
         if f1_nom < 0.48:
-            c_idx = int(round(f1_nom * len(p)))
-            lo, hi = max(1, c_idx - 4), min(len(spec) - 2, c_idx + 5)
+            c_idx = int(round(f1_nom * n_fft))
+            lo, hi = max(1, c_idx - 32), min(len(spec) - 2, c_idx + 33)
             if hi > lo:
                 sub_idx = lo + int(np.argmax(spec[lo:hi]))
-                if spec[sub_idx] > 0.25 * spec[int(round(best_f5 * len(p)))]:
+                if spec[sub_idx] > 0.25 * spec[best_idx]:
                     y_l, y_c, y_r = spec[sub_idx - 1], spec[sub_idx], spec[sub_idx + 1]
-                    denom = (y_l - 2 * y_c + y_r)
-                    delta = 0.5 * (y_l - y_r) / denom if abs(denom) > 1e-9 else 0.0
-                    f1_ref = (sub_idx + float(np.clip(delta, -0.5, 0.5))) / len(p)
+                    denom = y_l - 2.0 * y_c + y_r
+                    delta = 0.5 * (y_l - y_r) / denom if abs(denom) > 1e-12 else 0.0
+                    f1_ref = (sub_idx + float(np.clip(delta, -0.5, 0.5))) / float(n_fft)
                     if f1_ref > 0:
                         px_mm = 1.0 / f1_ref
         return float(px_mm)
@@ -311,13 +320,13 @@ def _estimate_panel_baseline_y(
     bg = float(np.percentile(r_ch, 90))
     ink = (bg - r_ch) > max(35.0, 0.25 * bg)
     # Mask out solid horizontal page-border / rule lines ONLY on wide full-width strips (>=120 mm)
-    # where no real ECG trace stays on a single pixel row for >85% of 10 seconds (avoids ever
+    # where no real ECG trace stays on a single pixel row for >62% of 10 seconds (avoids ever
     # masking low-amplitude flat short panels such as 2.5s aVL!).
     if ink.shape[1] >= int(round(120.0 * px_per_mm_y)):
         row_fill = ink.mean(axis=1)
-        border_rows = row_fill > 0.85
+        border_rows = row_fill > 0.62
         if border_rows.any():
-            border_dil = cv2.dilate(border_rows.astype(np.uint8).reshape(-1, 1), np.ones((7, 1), np.uint8)).ravel() > 0
+            border_dil = cv2.dilate(border_rows.astype(np.uint8).reshape(-1, 1), np.ones((9, 1), np.uint8)).ravel() > 0
             ink[border_dil, :] = False
     # Per-column dark-ink y-centroid, then take the median across all columns (robust to QRS spikes!)
     ys = []
@@ -352,6 +361,12 @@ def detect_universal_layout(
 
     # Robust RANSAC/Hough canonical grid matching over ALL OCR hits.
     # Immune to spurious header/footer text, missed columns (e.g. thin 'I/II/III'), or missed rows!
+    h_img, w_img = rgb.shape[:2]
+    r_pre = rgb[:, :, 0].astype(np.float32)
+    sigma_pre = max(12.0, 3.5 * px_mm_x)
+    bg_pre = cv2.GaussianBlur(r_pre, (0, 0), sigmaX=sigma_pre, sigmaY=sigma_pre)
+    dark_ink_pre = (bg_pre - r_pre) > np.maximum(38.0, 0.25 * bg_pre)
+
     best_match = None
     row_mm_bounds = {3: (18.0, 58.0), 6: (15.0, 44.0), 12: (9.0, 28.0)}
     for cand_name, (grid_spec, cand_cabrera) in _CANONICAL_LAYOUT_GRIDS.items():
@@ -408,6 +423,10 @@ def detect_universal_layout(
 
         x_tol = max(18.0, 0.24 * col_step_nom)
         for xo in x_orig_cands:
+            # Physical horizontal page-bounds check: reject layouts shifted far off left/right edges
+            # (prevents 6x2 matching cols 1&3 of a 3x4 sheet while hanging ~300 px past the right edge).
+            if xo < -12.0 * px_mm_x or (xo + C * col_step_nom) > (w_img + 20.0 * px_mm_x):
+                continue
             # Pre-filter hits matching x within x_tol
             x_ok = [
                 (hi, ht, rc)
@@ -417,6 +436,9 @@ def detect_universal_layout(
             if len(x_ok) < 3:
                 continue
             for yo, rstep in yr_cands:
+                # Physical vertical page-bounds check: all R canonical rows must fit inside the page!
+                if yo < -3.5 * px_mm_y or (yo + (R - 1) * rstep) > (h_img + 3.5 * px_mm_y):
+                    continue
                 y_tol = max(14.0, 0.28 * rstep)
                 matched_cells: dict[tuple[int, int], tuple[float, int, dict[str, Any]]] = {}
                 for hi, ht, (r_i, c_i) in x_ok:
@@ -430,14 +452,36 @@ def detect_universal_layout(
                 n_m = len(matched_cells)
                 if n_m < 3:
                     continue
+                matched_his = {hi for _, hi, _ in matched_cells.values()}
                 has_neg_avr = any(ht["lead"] == "aVR" and ht["inverted"] for _, _, ht in matched_cells.values())
                 cab_bonus = 0.5 if (cand_cabrera and has_neg_avr) else (0.0 if not cand_cabrera else -0.25)
+                # Mild tie-breaker (< 0.5, never overrides an extra matched grid lead):
+                # reward consistent rhythm-strip OCR labels below row R-1 near xo, and penalize
+                # layouts that leave a wide ECG column of real traces sitting to the left of xo.
+                rhy_bonus = 0.0
+                if R == 3 and C == 4:
+                    n_rhy_hits = sum(
+                        1
+                        for hi, ht in enumerate(hits)
+                        if hi not in matched_his
+                        and ht["cy"] > yo + (R - 0.35) * rstep
+                        and abs(ht["left"] - xo) <= max(25.0, 0.35 * col_step_nom)
+                    )
+                    rhy_bonus = min(0.35, 0.20 * n_rhy_hits)
+                left_orphan_pen = 0.0
+                if xo > 35.0 * px_mm_x:
+                    ya_o = max(0, int(round(yo - 0.3 * rstep)))
+                    yb_o = min(h_img, int(round(yo + (R - 0.5) * rstep)))
+                    xa_o = max(0, int(round(xo - 40.0 * px_mm_x)))
+                    xb_o = max(xa_o + 1, int(round(xo - 8.0 * px_mm_x)))
+                    if yb_o > ya_o + 10 and xb_o > xa_o + 20:
+                        if float(dark_ink_pre[ya_o:yb_o, xa_o:xb_o].any(axis=0).mean()) > 0.45:
+                            left_orphan_pen = 0.35
                 mean_err = float(np.mean([e for e, _, _ in matched_cells.values()]))
-                score_key = (n_m + cab_bonus, -mean_err)
+                score_key = (n_m + cab_bonus + rhy_bonus - left_orphan_pen, -mean_err)
                 if best_match is None or score_key > best_match[0]:
                     y_anchors = [(r_i, ht["cy"]) for (r_i, _), (_, _, ht) in matched_cells.items()]
                     x_anchors = [(c_i, ht["left"]) for (_, c_i), (_, _, ht) in matched_cells.items()]
-                    matched_his = {hi for _, hi, _ in matched_cells.values()}
                     best_match = (
                         score_key,
                         n_m,
@@ -519,19 +563,47 @@ def detect_universal_layout(
     x0_col0: float | None = None
     sep_by_col: dict[int, float] = {}
     if C == 4 and len(col_xs) >= 4:
-        # Look for crisp vertical separator ticks just left of col 1, 2, 3 label boxes
+        # Look for crisp black vertical separator ticks just left of col 1, 2, 3 label boxes.
+        # Use strict dark-ink thresholding AND subtract the inter-row vertical profile so
+        # continuous 5-mm red/dark gridlines on shadowed phone photos can never masquerade as
+        # local baseline separator ticks!
+        sep_ink = (local_bg_full - r_ch_full) > np.maximum(38.0, 0.25 * local_bg_full)
+        gap_bands: list[tuple[int, int]] = []
+        for r_i in range(len(row_y_bases_rough) - 1):
+            gy0 = int(round(row_y_bases_rough[r_i] + 0.34 * row_step_px))
+            gy1 = int(round(row_y_bases_rough[r_i + 1] - 0.34 * row_step_px))
+            gy0 = max(0, gy0)
+            gy1 = min(rgb.shape[0], gy1)
+            if gy1 - gy0 >= max(6, int(round(2.0 * px_mm_y))):
+                gap_bands.append((gy0, gy1))
+
         col_anchors = []
         for c_i in (1, 2, 3):
             sx_lo = max(0, int(round(col_xs[c_i] - 3.5 * px_mm_x)))
             sx_hi = min(rgb.shape[1] - 1, int(round(col_xs[c_i] + 2.0 * px_mm_x)))
             if sx_hi > sx_lo + 2:
-                vert_prof = np.zeros(sx_hi - sx_lo, dtype=np.float32)
+                fg_prof = np.zeros(sx_hi - sx_lo, dtype=np.float32)
                 for yb in row_y_bases_rough:
                     ya = max(0, int(round(yb - 5.5 * px_mm_y)))
                     yb2 = min(rgb.shape[0], int(round(yb + 5.5 * px_mm_y)))
-                    vert_prof += ink_full[ya:yb2, sx_lo:sx_hi].mean(axis=0)
-                if float(vert_prof.max()) > 0.75:  # crisp vertical separator ticks across >=2 rows!
-                    sep_x = float(sx_lo + int(np.argmax(vert_prof)))
+                    fg_prof += sep_ink[ya:yb2, sx_lo:sx_hi].mean(axis=0)
+                if gap_bands:
+                    bg_prof = np.zeros(sx_hi - sx_lo, dtype=np.float32)
+                    for gy0, gy1 in gap_bands:
+                        bg_prof += sep_ink[gy0:gy1, sx_lo:sx_hi].mean(axis=0)
+                    bg_prof = bg_prof * (float(len(row_y_bases_rough)) / float(len(gap_bands)))
+                    vert_prof = np.maximum(0.0, fg_prof - bg_prof)
+                else:
+                    vert_prof = fg_prof
+                if float(vert_prof.max()) > 0.65:  # crisp baseline-local vertical separator ticks across >=2 rows!
+                    pk_i = int(np.argmax(vert_prof))
+                    sub_d = 0.0
+                    if 0 < pk_i < len(vert_prof) - 1:
+                        yl, yc, yr = float(vert_prof[pk_i - 1]), float(vert_prof[pk_i]), float(vert_prof[pk_i + 1])
+                        den = yl - 2.0 * yc + yr
+                        if abs(den) > 1e-6:
+                            sub_d = float(np.clip(0.5 * (yl - yr) / den, -0.5, 0.5))
+                    sep_x = float(sx_lo + pk_i) + sub_d
                     sep_by_col[c_i] = sep_x
         # Anchor horizontal start x0_col0 to detected vertical separator ticks when >=2 columns agree
         # (prevents false separator hits on separator-free sheets while keeping exact FFT panel_w_px!).
@@ -626,10 +698,20 @@ def detect_universal_layout(
                 rhythm_entries.append((y_cand, default_rhy_lead, (x0_col0, y_cand - 10, x0_col0 + 30, y_cand + 10)))
 
     rhythm_entries.sort(key=lambda e: e[0])
+    main_last_row_base = (
+        float(np.median([p.y_baseline_px for p in panels if p.row_idx == R - 1]))
+        if any(p.row_idx == R - 1 for p in panels)
+        else (y_origin + (R - 1) * row_step_px)
+    )
     for rr_idx, (cy_r, r_lead, lbox) in enumerate(rhythm_entries):
         x0 = x0_col0
         x1 = x0 + full_w_px
-        y_base = _estimate_panel_baseline_y(rgb, x0, x1, cy_r, px_mm_y, row_step_px)
+        y_expected = main_last_row_base + (rr_idx + 1) * row_step_px
+        y_hint_r = cy_r if abs(cy_r - y_expected) <= 0.35 * row_step_px else y_expected
+        y_base = _estimate_panel_baseline_y(rgb, x0, x1, y_hint_r, px_mm_y, row_step_px)
+        # Guard against bottom page borders pulling rhythm baseline >0.30 * row_step away from expected row
+        if abs(y_base - y_expected) > 0.30 * row_step_px:
+            y_base = _estimate_panel_baseline_y(rgb, x0, x1, y_expected, px_mm_y, 0.55 * row_step_px)
         panels.append(
             DetectedPanel(
                 lead=r_lead,

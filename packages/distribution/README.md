@@ -1,14 +1,18 @@
 # ECG WaveParse
 
-Convert an ECG image into lead-signal CSVs, an overlay on the original image,
+Convert an ECG image or PDF into lead-signal CSVs, an overlay on the original image,
 and a clean ECG-paper render. WaveParse runs locally through a command-line
-tool or a Python / JavaScript / TypeScript API.
+tool or a Python / JavaScript / TypeScript API using a 3-stage clean-room MIT
+stack (`WaveParseGridRectifierV4` + `WaveParseDualCostVolAlignerV7b` +
+`WaveParseLeadDecoderV2`, `~110.8 MB` fp16) with lossless vector PDF extraction,
+corroborated physical speed/gain calibration, ink-witness gap checks, localized
+tall-QRS vertical rescue (`> 3.0 mV`), and pre-projection Einthoven quality checks.
 
 ## Requirements
 
 - CPython **3.12.9** and Node.js **22.22.2** (both are required).
 - Apple Silicon macOS or Linux x86-64 with glibc 2.28 or newer.
-- At least **6 GiB of free disk space** before setup and the first run.
+- At least **20 GB of free disk space** (preserved during setup and runtime writes).
 - Internet access for initial runtime setup. Digitization runs locally.
 
 On Debian/Ubuntu, install `libgl1` and `libglib2.0-0`. CPU is the default;
@@ -30,7 +34,7 @@ Python, in a virtual environment:
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install ./ecg_waveparse-0.2.0-py3-none-any.whl
+python -m pip install ./ecg_waveparse-0.3.0-py3-none-any.whl
 python -m ecg_waveparse setup
 python -m ecg_waveparse doctor --workspace-dir ./ecg-results
 python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
@@ -39,7 +43,7 @@ python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
 JavaScript / TypeScript, from your application directory:
 
 ```sh
-npm install ./ecg-waveparse-0.2.0.tgz
+npm install ./ecg-waveparse-0.3.0.tgz
 npx --no-install ecg-waveparse setup --python /path/to/python3.12
 npx --no-install ecg-waveparse doctor --python /path/to/python3.12 --workspace-dir ./ecg-results
 npx --no-install ecg-waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
@@ -140,11 +144,11 @@ For example, install the newly built wheel from the checkout root into the activ
 virtual environment:
 
 ```sh
-python -m pip install ./dist/ecg_waveparse-0.2.0-py3-none-any.whl
+python -m pip install ./dist/ecg_waveparse-0.3.0-py3-none-any.whl
 ```
 
 For a separate JavaScript application, install the archive at
-`/absolute/path/to/checkout/dist/ecg-waveparse-0.2.0.tgz`. Then run the setup,
+`/absolute/path/to/checkout/dist/ecg-waveparse-0.3.0.tgz`. Then run the setup,
 doctor and digitize commands in [Install and run](#install-and-run).
 Building packages does not download the inference models. To verify the built packages, run
 `WAVEPARSE_PYTHON=python corepack pnpm waveparse:verify`.
