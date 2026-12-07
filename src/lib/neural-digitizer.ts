@@ -34,34 +34,28 @@ function resolveCleanroomScriptPath(): string {
   return path.join(WORKSPACE_ROOT, "scripts/digitize_cleanroom.py")
 }
 
-function resolveCleanroomWeights(): { rectifier: string; cropAligner: string; decoder: string } | null {
-  const explicitDir = process.env.WAVEPARSE_CLEANROOM_WEIGHTS_DIR?.trim()
-  const roots = explicitDir
-    ? [explicitDir]
-    : [
-        process.env.OPEN_ECG_DIGITIZER_DIR?.trim()
-          ? path.join(process.env.OPEN_ECG_DIGITIZER_DIR.trim(), "cleanroom")
-          : undefined,
-        path.join(WORKSPACE_ROOT, ".external/waveparse-cleanroom-v1"),
-        "/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1",
-      ].filter((x): x is string => Boolean(x))
+function resolveCleanroomWeights(): { rectifier: string; decoder: string } | null {
+  const roots = [
+    process.env.WAVEPARSE_CLEANROOM_WEIGHTS_DIR?.trim(),
+    process.env.OPEN_ECG_DIGITIZER_DIR?.trim()
+      ? path.join(process.env.OPEN_ECG_DIGITIZER_DIR.trim(), "cleanroom")
+      : undefined,
+    path.join(WORKSPACE_ROOT, ".external/waveparse-cleanroom-v1"),
+    "/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1",
+  ].filter((x): x is string => Boolean(x))
 
   const rectNames = [
-    "v3/grid-rectifier-v4/waveparse-grid-rectifier-v4-fp16.pt",
-    "grid-rectifier/waveparse-grid-rectifier-v4-fp16.pt",
-    "waveparse-grid-rectifier-v4-fp16.pt",
-  ]
-  const alignerNames = [
-    "v3/self-align-v7b-puredx/waveparse-self-align-v7b-bestd0-fp16.pt",
-    "waveparse-self-align-v7b-bestd0-fp16.pt",
+    "grid-rectifier/waveparse-grid-rectifier-v3-fp16.pt",
+    "waveparse-grid-rectifier-v3-fp16.pt",
+    "grid-rectifier/waveparse-grid-rectifier-v2-fp16.pt",
+    "waveparse-grid-rectifier-v2-fp16.pt",
   ]
   const decNames = [
-    "v3/lead-decoder-v2e-stage2-v7b/waveparse-v2e-stage2-v7b-step2400-fp16.pt",
-    "waveparse-v2e-stage2-v7b-step2400-fp16.pt",
+    "lead-decoder/waveparse-lead-decoder-v1-fp16.pt",
+    "waveparse-lead-decoder-v1-fp16.pt",
   ]
 
   let rectifier: string | null = null
-  let cropAligner: string | null = null
   let decoder: string | null = null
   for (const r of roots) {
     if (!rectifier) {
@@ -69,15 +63,6 @@ function resolveCleanroomWeights(): { rectifier: string; cropAligner: string; de
         const p = path.join(r, rel)
         if (existsSync(p)) {
           rectifier = p
-          break
-        }
-      }
-    }
-    if (!cropAligner) {
-      for (const rel of alignerNames) {
-        const p = path.join(r, rel)
-        if (existsSync(p)) {
-          cropAligner = p
           break
         }
       }
@@ -92,7 +77,7 @@ function resolveCleanroomWeights(): { rectifier: string; cropAligner: string; de
       }
     }
   }
-  return rectifier && cropAligner && decoder ? { rectifier, cropAligner, decoder } : null
+  return rectifier && decoder ? { rectifier, decoder } : null
 }
 
 const NEURAL_SCRIPT_PATH = path.join(WORKSPACE_ROOT, "scripts/digitize_ecg.py")
@@ -262,14 +247,7 @@ export async function tryNeuralDigitizeRun(
           "--device",
           process.env.ECG_DIGITIZER_DEVICE ?? "auto",
           ...(cleanroomWeights
-            ? [
-                "--rectifier-weights",
-                cleanroomWeights.rectifier,
-                "--crop-aligner-weights",
-                cleanroomWeights.cropAligner,
-                "--decoder-weights",
-                cleanroomWeights.decoder,
-              ]
+            ? ["--rectifier-weights", cleanroomWeights.rectifier, "--decoder-weights", cleanroomWeights.decoder]
             : []),
           "--export-wfdb",
           "--export-json",
