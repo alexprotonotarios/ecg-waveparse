@@ -1,6 +1,6 @@
 {
   "name": "ecg-waveparse",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "schemaVersion": 1,
   "protocolVersion": 1,
   "node": "22.22.2",

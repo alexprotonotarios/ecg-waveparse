@@ -223,20 +223,28 @@ def compute_cleanroom_clinical_quality(
     was_dewarped: bool,
     phase_pixels: int,
     sample_rate_hz: float = 500.0,
+    calibration: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute reference-free clinical physics self-checks and per-lead coverage/gap QA."""
     warnings: list[str] = []
+    cal_conflict = False
+    if calibration:
+        cal_conflict = bool(calibration.get("conflict", False))
+        for w in calibration.get("warnings") or []:
+            warnings.append(str(w))
+    rescued_leads = set(str(x) for x in (dig.metadata.get("tallAmplitudeRescuedLeads") or []))
     per_lead: dict[str, Any] = {}
     for ld in ALL_12_LEADS:
         sig = dig.leads_uv.get(ld)
         conf = dig.confidence.get(ld)
+        is_rescued = ld in rescued_leads
         if sig is None:
-            per_lead[ld] = {"coverage": 0.0, "meanConfidence": 0.0, "p05Confidence": 0.0, "gapIntervalsSec": [], "lowConfidenceIntervalsSec": [], "tallAmplitudeRescued": False}
+            per_lead[ld] = {"coverage": 0.0, "meanConfidence": 0.0, "p05Confidence": 0.0, "gapIntervalsSec": [], "lowConfidenceIntervalsSec": [], "tallAmplitudeRescued": is_rescued}
             warnings.append(f"Lead {ld} missing")
             continue
         fin = np.flatnonzero(np.isfinite(sig))
         if fin.size == 0:
-            per_lead[ld] = {"coverage": 0.0, "meanConfidence": 0.0, "p05Confidence": 0.0, "gapIntervalsSec": [], "lowConfidenceIntervalsSec": [], "tallAmplitudeRescued": False}
+            per_lead[ld] = {"coverage": 0.0, "meanConfidence": 0.0, "p05Confidence": 0.0, "gapIntervalsSec": [], "lowConfidenceIntervalsSec": [], "tallAmplitudeRescued": is_rescued}
             warnings.append(f"Lead {ld} has no observed samples")
             continue
         s0, s1 = int(fin[0]), int(fin[-1]) + 1
@@ -253,26 +261,47 @@ def compute_cleanroom_clinical_quality(
             for a, b in runs:
                 if b - a >= 5:
                     gaps.append([round((s0 + int(a)) / sample_rate_hz, 3), round((s0 + int(b)) / sample_rate_hz, 3)])
+        low_conf_intervals: list[list[float]] = []
+        low_c = (np.isfinite(seg) & np.isfinite(c_seg) & (c_seg < 0.45)).astype(np.int8)
+        if low_c.any():
+            runs_c = np.flatnonzero(np.diff(np.concatenate(([0], low_c, [0])))).reshape(-1, 2)
+            for a, b in runs_c:
+                if b - a >= 5:
+                    low_conf_intervals.append([round((s0 + int(a)) / sample_rate_hz, 3), round((s0 + int(b)) / sample_rate_hz, 3)])
+        seg_fin = seg[np.isfinite(seg)]
+        max_abs_uv = float(np.max(np.abs(seg_fin))) if seg_fin.size else 0.0
+        # Rescued tall-QRS leads unlock the full ±40 mm crop span (warn near physical edge >= 3850 uV);
+        # unrescued leads retain the ±30 mm row-mask proximity warning (>= 2880 uV).
+        near_crop_limit = (max_abs_uv >= 3850.0) if is_rescued else (max_abs_uv >= 2880.0)
         per_lead[ld] = {
             "coverage": round(cov, 4),
             "meanConfidence": round(mean_c, 4),
             "p05Confidence": round(p05_c, 4),
+            "maxAbsUv": round(max_abs_uv, 1),
             "gapIntervalsSec": gaps,
-            "lowConfidenceIntervalsSec": [],
-            "tallAmplitudeRescued": False,
+            "lowConfidenceIntervalsSec": low_conf_intervals,
+            "tallAmplitudeRescued": is_rescued,
+            "nearVerticalCropLimit": near_crop_limit,
         }
-        if cov < 0.85:
+        if cov < 0.99:
             warnings.append(f"Lead {ld} coverage is {cov * 100:.1f}%")
+        if p05_c < 0.70:
+            warnings.append(f"Lead {ld} low p05 confidence ({p05_c:.3f})")
+        if near_crop_limit:
+            warnings.append(f"Lead {ld} approaches vertical crop limit ({max_abs_uv:.0f} uV)")
 
     # Reference-free physical ECG laws:
     # 1) Short lead II (col 0) vs simultaneous rhythm lead II [0:1250]
     short_rmse = short_corr = short_lag = None
     if dig.short_ii_uv is not None and np.isfinite(dig.leads_uv["II"][:1250]).sum() > 200:
         short_rmse, short_corr, short_lag = _lag_aligned_pair(dig.short_ii_uv, dig.leads_uv["II"][:1250])
-        if short_rmse is not None and short_rmse > 120.0:
+        if short_rmse is not None and short_rmse > 35.0:
             warnings.append(f"Short vs Long Lead II disagreement ({short_rmse:.1f} uV)")
+        if short_corr is not None and short_corr < 0.95:
+            warnings.append(f"Short vs Long Lead II low correlation ({short_corr:.3f})")
 
     # 2) Einthoven's law: I + III == II (where all three overlap simultaneously)
+    # Evaluate both post-projection and raw pre-projection residuals so Kirchhoff projection cannot mask defects.
     ein_rmse = ein_corr = ein_lag = None
     m_ein = np.isfinite(dig.leads_uv["I"]) & np.isfinite(dig.leads_uv["II"]) & np.isfinite(dig.leads_uv["III"])
     if m_ein.sum() >= 250:
@@ -282,8 +311,23 @@ def compute_cleanroom_clinical_quality(
             dig.leads_uv["I"][e0:e1] + dig.leads_uv["III"][e0:e1],
             dig.leads_uv["II"][e0:e1],
         )
+    em_meta = dig.metadata.get("electromagneticCoupling") if isinstance(dig.metadata, dict) else None
+    pre_ein_raw = em_meta.get("preProjectionEinthoven") if isinstance(em_meta, dict) else None
+    pre_ein_rmse = pre_ein_raw.get("rmseUv") if isinstance(pre_ein_raw, dict) else None
+    pre_ein_corr = pre_ein_raw.get("corr") if isinstance(pre_ein_raw, dict) else None
+    pre_ein_lag = pre_ein_raw.get("shiftSamples") if isinstance(pre_ein_raw, dict) else None
+    rmse_vals = [float(v) for v in (ein_rmse, pre_ein_rmse) if v is not None]
+    corr_vals = [float(v) for v in (ein_corr, pre_ein_corr) if v is not None]
+    eff_ein_rmse = max(rmse_vals) if rmse_vals else None
+    eff_ein_corr = min(corr_vals) if corr_vals else None
+    if eff_ein_rmse is not None and eff_ein_rmse > 45.0:
+        src_lbl = "Pre-projection Einthoven" if (pre_ein_rmse is not None and (ein_rmse is None or float(pre_ein_rmse) > float(ein_rmse))) else "Einthoven"
+        warnings.append(f"{src_lbl} residual high ({eff_ein_rmse:.1f} uV)")
+    if eff_ein_corr is not None and eff_ein_corr < 0.97:
+        src_lbl = "Pre-projection Einthoven" if (pre_ein_corr is not None and (ein_corr is None or float(pre_ein_corr) < float(ein_corr))) else "Einthoven"
+        warnings.append(f"{src_lbl} correlation low ({eff_ein_corr:.3f})")
 
-    # 3) Goldberger's law: aVR + aVL + aVF == 0
+    # 3) Goldberger's law: aVR + aVL + aVF == 0 (informational only)
     gold_rms = None
     m_g = np.isfinite(dig.leads_uv["aVR"]) & np.isfinite(dig.leads_uv["aVL"]) & np.isfinite(dig.leads_uv["aVF"])
     if m_g.sum() >= 250:
@@ -291,8 +335,18 @@ def compute_cleanroom_clinical_quality(
         s_g = s_g - np.median(s_g)
         gold_rms = round(float(np.sqrt(np.mean(s_g ** 2))), 2)
 
-    low_cov_leads = sum(1 for v in per_lead.values() if v["coverage"] < 0.70)
-    disposition = "review_required" if low_cov_leads >= 3 else ("usable_with_warnings" if warnings else "usable")
+    low_cov_leads_85 = sum(1 for v in per_lead.values() if v["coverage"] < 0.85)
+    low_cov_leads_90 = sum(1 for v in per_lead.values() if v["coverage"] < 0.90)
+    hard_fail = (
+        cal_conflict
+        or low_cov_leads_85 >= 1
+        or low_cov_leads_90 >= 2
+        or (short_corr is not None and short_corr < 0.85)
+        or (short_rmse is not None and short_rmse > 120.0)
+        or (eff_ein_rmse is not None and eff_ein_rmse > 120.0)
+        or (eff_ein_corr is not None and eff_ein_corr < 0.90)
+    )
+    disposition = "review_required" if hard_fail else ("usable_with_warnings" if warnings else "usable")
     return {
         "disposition": disposition,
         "warnings": warnings,
@@ -302,6 +356,7 @@ def compute_cleanroom_clinical_quality(
         "physicsSelfChecks": {
             "shortVsLongII": {"rmseUv": short_rmse, "corr": short_corr, "shiftSamples": short_lag},
             "einthovenIPlusIIIvsII": {"rmseUv": ein_rmse, "corr": ein_corr, "shiftSamples": ein_lag},
+            "preProjectionEinthovenIPlusIIIvsII": {"rmseUv": pre_ein_rmse, "corr": pre_ein_corr, "shiftSamples": pre_ein_lag},
             "goldbergerSumRmsUv": gold_rms,
         },
         "perLead": per_lead,
