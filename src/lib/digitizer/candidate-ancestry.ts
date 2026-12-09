@@ -6,14 +6,16 @@ import { candidateCapabilities } from "@/lib/digitizer/candidate-capabilities"
 
 const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex")
 
+const legacyRuntime = runtime as { engineCommit?: string | null; models?: Array<{ sha256: string }> }
+
 export function candidateAncestry(candidate: DigitizerCandidateSummary, preprocessing: PreprocessingReport, calibration?: LayoutGeometryReport["calibration"]) {
   const parameters=candidate.parameters
   const derived=candidateCapabilities(parameters).derived
   const native=parameters.vectorizer==="native-grid-path"
   return { version:1,backendFamily:derived ? "derived" : native ? "native-grid" : "open-ecg-model",
     sourceSha256:preprocessing.sourceSha256,
-    engineCommit:native || derived ? null : runtime.engineCommit,
-    engineModelHashes:native || derived ? [] : runtime.models.map(model=>model.sha256),
+    engineCommit:native || derived ? null : (legacyRuntime.engineCommit ?? null),
+    engineModelHashes:native || derived ? [] : (legacyRuntime.models ?? []).map(model=>model.sha256),
     preprocessingIdentity:hash({inputVariant:parameters.inputVariant ?? "original",workingImage:preprocessing.workingImage,
       annotationMask:preprocessing.annotationMask,preparedImage:preprocessing.preparedImage,cropBox:parameters.cropBox}),
     geometryIdentity:hash(preprocessing.geometryCorrection ?? null),

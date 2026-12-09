@@ -13,7 +13,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import urllib.request
 import fcntl
@@ -97,45 +96,7 @@ def download(url: str, destination: Path, expected_hash: str | None = None) -> N
     partial.replace(destination)
 
 
-def extract_source(archive: Path, engine: Path, files: dict[str, str]) -> None:
-    """Extract only individually hashed, regular source files from the archive."""
-    remaining = set(files)
-    with tarfile.open(archive, "r:gz") as tar:
-        for member in tar:
-            parts = Path(member.name).parts
-            if len(parts) < 2:
-                continue
-            name = "/".join(parts[1:])
-            if name not in files:
-                continue
-            if name not in remaining or not member.isfile() or ".." in parts or Path(name).is_absolute():
-                raise RuntimeError("Invalid or duplicate source archive entry.")
-            stream = tar.extractfile(member)
-            if stream is None:
-                raise RuntimeError(f"Unreadable source archive entry: {name}")
-            data = stream.read()
-            if hashlib.sha256(data).hexdigest() != files[name]:
-                raise RuntimeError(f"Source checksum mismatch: {name}")
-            target = engine / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            assert_storage_write(target.parent, len(data))
-            target.write_bytes(data)
-            remaining.remove(name)
-    if remaining:
-        raise RuntimeError(f"Source archive is missing {len(remaining)} locked files.")
-
-
-def verify_source(engine: Path, files: dict[str, str]) -> None:
-    for name, expected in files.items():
-        file = engine / name
-        if file.is_symlink() or not file.is_file() or digest(file) != expected:
-            raise RuntimeError(f"Upstream source integrity mismatch: {name}")
-    actual = {str(p.relative_to(engine)) for p in (engine / "src").rglob("*") if p.is_file() and "__pycache__" not in p.parts and not p.name.endswith((".pyc", ".pyo"))}
-    if actual != {name for name in files if name.startswith("src/")}:
-        raise RuntimeError("Untracked or missing engine source files.")
-
-
-def verify_dependencies(python: Path, requirements: Path, resources: Path, engine: Path, device: str) -> None:
+def verify_dependencies(python: Path, requirements: Path, resources: Path, device: str) -> None:
     probe = r'''
 import importlib.metadata as m, json, os, platform, re, sys
 from pathlib import Path
@@ -149,8 +110,8 @@ os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 import onnxruntime as ort
 ort.disable_telemetry_events()
 import torch, cv2, numpy, scipy, pandas, rapidocr
-sys.path[:0] = [sys.argv[2], sys.argv[3]]
-from ecg_pipeline.fidelity_inference_wrapper import FidelityInferenceWrapper
+sys.path.insert(0, sys.argv[2])
+from ecg_pipeline.cleanroom.pipeline import WaveParseCleanRoomDigitizer
 from ecg_pipeline.native_grid_digitizer import trace_path
 import matplotlib
 matplotlib.use("Agg", force=True)
@@ -159,11 +120,11 @@ figure = plt.figure(figsize=(1, 1))
 figure.canvas.draw()
 plt.close(figure)
 if "matplotlib.backends._macosx" in sys.modules: raise RuntimeError("GUI plotting backend loaded in local runtime")
-if sys.argv[4] == "mps" and not torch.backends.mps.is_available(): raise RuntimeError("MPS is unavailable")
+if sys.argv[3] == "mps" and not torch.backends.mps.is_available(): raise RuntimeError("MPS is unavailable")
 if platform.python_version() != "3.12.9": raise RuntimeError("Wrong inference Python version")
 print(json.dumps({"rapidocrRoot": str(Path(rapidocr.__file__).parent), "plottingBackend": matplotlib.get_backend()}))
 '''
-    response = subprocess.check_output([str(python), "-c", probe, str(requirements), str(resources), str(engine), device], text=True, timeout=300, env={**os.environ, "PYTHONNOUSERSITE": "1", "MPLBACKEND": "Agg"})
+    response = subprocess.check_output([str(python), "-c", probe, str(requirements), str(resources), device], text=True, timeout=300, env={**os.environ, "PYTHONNOUSERSITE": "1", "MPLBACKEND": "Agg"})
     result = json.loads(response)
     if result["plottingBackend"].lower() != "agg":
         raise RuntimeError("Local runtime requires the non-interactive Agg plotting backend.")
@@ -185,26 +146,27 @@ def doctor(directory: Path, resources: Path, manifest: dict, device: str, *, req
         receipt = json.loads((directory / "installed.json").read_text())
         if receipt.get("manifestSha256") != expected_manifest or receipt.get("target") != host_target():
             raise RuntimeError("Installed runtime belongs to a different manifest or platform; run setup for this release.")
+    cleanroom_models = manifest.get("cleanroomModels")
+    if not cleanroom_models:
+        raise RuntimeError("Runtime manifest contains no clean-room MIT models.")
     engine = directory / "engine"
-    verify_source(engine, manifest["sourceFiles"])
-    for model in manifest["models"]:
-        file = engine / model["path"]
-        if not file.is_file() or file.is_symlink() or digest(file) != model["sha256"]:
-            raise RuntimeError(f"Model integrity mismatch: {model['path']}")
-    for model in manifest.get("cleanroomModels", []):
+    for model in cleanroom_models:
         file = engine / model["path"]
         if not file.is_file() or file.is_symlink() or digest(file) != model["sha256"]:
             raise RuntimeError(f"Clean-room MIT model integrity mismatch: {model['path']}")
     requirement = resources / manifest["platforms"][host_target()]["requirements"]
     if digest(requirement) != manifest["platforms"][host_target()]["requirementsSha256"]:
         raise RuntimeError("Packaged requirements lock was modified.")
-    verify_dependencies(engine / ".venv/bin/python", requirement, resources, engine, device)
+    verify_dependencies(engine / ".venv/bin/python", requirement, resources, device)
     return {"ok": True, "target": host_target(), "runtimeDir": str(directory), "manifestSha256": expected_manifest, "device": device, "plottingBackend": "Agg"}
 
 
 def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict:
     assert_storage_write(directory)
     verify_toolchain(manifest)
+    cleanroom_models = manifest.get("cleanroomModels")
+    if not cleanroom_models:
+        raise RuntimeError("Runtime manifest contains no clean-room MIT models.")
     directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = directory.with_name(directory.name + ".setup.lock")
     with lock_path.open("a+") as lock:
@@ -218,13 +180,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict
         assert_storage_write(stage)
         engine = stage / "engine"
         engine.mkdir(exist_ok=True)
-        archive = stage / "source.tar.gz"
-        if not archive.exists():
-            download(manifest["sourceUrl"], archive)
-        extract_source(archive, engine, manifest["sourceFiles"])
-        for model in manifest["models"]:
-            download(model["url"], engine / model["path"], model["sha256"])
-        for model in manifest.get("cleanroomModels", []):
+        for model in cleanroom_models:
             download(model["url"], engine / model["path"], model["sha256"])
         python = engine / ".venv/bin/python"
         if not python.exists():
@@ -238,7 +194,6 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict
             raise RuntimeError("Packaged runtime lock was modified.")
         run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--require-hashes", "--no-deps", "--only-binary=:all:", "--no-binary=antlr4-python3-runtime", "--no-build-isolation", "-r", str(requirements)], storage_directory=engine)
         doctor(stage, resources, manifest, device, require_receipt=False)
-        archive.unlink()
         # Relocate text entry points before atomic activation. Interpreter
         # symlinks continue to point to the user-provided base Python.
         for script in (engine / ".venv/bin").iterdir():

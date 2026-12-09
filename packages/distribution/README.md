@@ -24,7 +24,11 @@ API with no cloud upload during digitization.
   `.dat`), structured JSON (`downstream-ecg.json`), source overlay PNG, clean
   ECG-paper render PNG, and provenance metadata.
 
-## Accuracy and evaluation (`v0.4.0`)
+## Accuracy and evaluation (`v0.5.0`)
+
+`v0.5.0` ships the exact same MIT neural weights as `v0.4.0` while removing the
+legacy `Open-ECG-Digitizer` (`CC BY-SA 4.0`) fallback and adapted extension
+modules from the repository, packages, and runtime setup.
 
 ### Real physical ECG development set (`n = 40`: `20` scans, `20` phone photos)
 
@@ -34,7 +38,7 @@ morphological features, zero training overlap with WaveParse):
 
 | Model | Weight licence & size | Supported layouts | Strict pass (`/40`) | Strict leads (`/480`) | All-12 pass (`/40`) | Feature pass | Median RMSE: all (`scans` / `photos`) | Mean RMSE | Median `r` |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **WaveParse `v0.4.0`** | MIT · `~178.5 MB` (`CC0` / `CC-BY-4.0` data) | Universal (planar & curved) | `13/40` (`5/20` / `8/20`) | `394/480` (`190` / `204`) | `39/40` (`19/20` / `20/20`) | `96.6%` (`5,105/5,285`) | `15.36 µV` (`17.59` / `12.92`) | `15.92 µV` | `0.9915` |
+| **WaveParse `v0.5.0`** | MIT · `~178.5 MB` (`CC0` / `CC-BY-4.0` data) | Universal (planar & curved) | `13/40` (`5/20` / `8/20`) | `394/480` (`190` / `204`) | `39/40` (`19/20` / `20/20`) | `96.6%` (`5,105/5,285`) | `15.36 µV` (`17.59` / `12.92`) | `15.92 µV` | `0.9915` |
 | *External ref:* `CoaT+VGG19` (`Hengck23+Dang`)¹ | Non-MIT / unverified · `~1.19 GB` | `3×4+1r` only | `21/40` (`9/20` / `12/20`) | `448/480` (`225` / `223`) | `39/40` (`19/20` / `20/20`) | `98.7%` (`5,214/5,285`) | `11.96 µV` (`12.74` / `10.32`) | `12.08 µV` | `0.9944` |
 
 - ¹ **External research ceiling only — not bundled in or used to train WaveParse.**
@@ -46,10 +50,10 @@ morphological features, zero training overlap with WaveParse):
   lead-level RMSE, correlation, and coverage thresholds simultaneously. *Strict
   pass* additionally requires every assessed morphological feature across all 12
   leads to pass RMSE, amplitude, polarity, and coverage thresholds
-  simultaneously (`v0.4.0`: `180/5,285` failed features with `0` coverage-only
+  simultaneously (`v0.5.0`: `180/5,285` failed features with `0` coverage-only
   failures; overlapping reason counts: `165` RMSE, `10` missing/wrong polarity,
   `7` amplitude).
-- **Paired trade-off:** WaveParse `v0.4.0` is `~6.7×` smaller, MIT-licensed on
+- **Paired trade-off:** WaveParse `v0.5.0` is `~6.7×` smaller, MIT-licensed on
   open `CC0` / `CC-BY-4.0` data, handles non-`3×4` and curved layouts, and
   strictly passes `3/40` ECGs where `CoaT+VGG19` fails. On standard `3×4+1r`
   sheets, `CoaT+VGG19` remains ahead by `8` strict cases and `3.40 µV` median
@@ -61,7 +65,7 @@ morphological features, zero training overlap with WaveParse):
   model iteration. It is **not** a blinded prospective clinical study and does
   not replace visual verification against the source ECG.
 
-### Synthetic 7-layout evaluation (WaveParse `v0.4.0`)
+### Synthetic 7-layout evaluation (WaveParse `v0.5.0`)
 
 Median waveform agreement across planar and curved 3D synthetic renders covering
 layouts outside the standard `3×4+1r` grid (`CoaT+VGG19` is hardcoded to
@@ -80,13 +84,13 @@ layouts outside the standard `3×4+1r` grid (`CoaT+VGG19` is hardcoded to
 ## Requirements
 
 - CPython **3.12.9** and Node.js **22.22.2** (both are required).
-- Apple Silicon macOS or Linux x86-64 with glibc 2.28 or newer (`v0.4.0` was
+- Apple Silicon macOS or Linux x86-64 with glibc 2.28 or newer (`v0.5.0` was
   verified locally on Apple Silicon macOS; Linux x86-64 uses a SHA-256-pinned
   lockfile and was not executed locally).
 - At least **20 GB of free disk space** (preserved during setup and runtime writes).
 - Internet access for initial runtime setup (downloads the pinned Python
-  environment, the `~178.5 MB` default MIT clean-room weights, RapidOCR models,
-  and the pinned legacy fallback engine). Digitization runs locally.
+  environment, the `~178.5 MB` MIT clean-room model weights, and Apache-2.0
+  RapidOCR models with SHA-256 verification). Digitization runs locally.
 
 On Debian/Ubuntu, install `libgl1` and `libglib2.0-0`. CPU is the default;
 Apple Silicon users can request `--device mps`. Windows, Linux ARM and CUDA
@@ -107,7 +111,7 @@ Python, in a virtual environment:
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install ./ecg_waveparse-0.4.0-py3-none-any.whl
+python -m pip install ./ecg_waveparse-0.5.0-py3-none-any.whl
 python -m ecg_waveparse setup
 python -m ecg_waveparse doctor --workspace-dir ./ecg-results
 python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
@@ -116,7 +120,7 @@ python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
 JavaScript / TypeScript, from your application directory:
 
 ```sh
-npm install ./ecg-waveparse-0.4.0.tgz
+npm install ./ecg-waveparse-0.5.0.tgz
 npx --no-install ecg-waveparse setup --python /path/to/python3.12
 npx --no-install ecg-waveparse doctor --python /path/to/python3.12 --workspace-dir ./ecg-results
 npx --no-install ecg-waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
@@ -217,11 +221,11 @@ For example, install the newly built wheel from the checkout root into the activ
 virtual environment:
 
 ```sh
-python -m pip install ./dist/ecg_waveparse-0.4.0-py3-none-any.whl
+python -m pip install ./dist/ecg_waveparse-0.5.0-py3-none-any.whl
 ```
 
 For a separate JavaScript application, install the archive at
-`/absolute/path/to/checkout/dist/ecg-waveparse-0.4.0.tgz`. Then run the setup,
+`/absolute/path/to/checkout/dist/ecg-waveparse-0.5.0.tgz`. Then run the setup,
 doctor and digitize commands in [Install and run](#install-and-run).
 Building packages does not download the inference models. To verify the built packages, run
 `WAVEPARSE_PYTHON=python corepack pnpm waveparse:verify`.
@@ -231,12 +235,13 @@ Actions workflows; run these checks before submitting source changes.
 
 ## Licence
 
-Independently authored WaveParse code and the default `v0.4.0` clean-room model
+All distributed ECG WaveParse code and its clean-room `v0.5.0` neural model
 weights (`WaveParseGridRectifierV4` and `WaveParseGridFormerV6`, trained
-exclusively on `CC0-1.0` / `CC-BY-4.0` data) are **MIT-licensed**. Adapted
-`Open-ECG-Digitizer` legacy fallback components retain **CC BY-SA 4.0**, and
-bundled `RapidOCR` weights downloaded during setup are **Apache-2.0**. Runtime
-setup retrieves upstream components and downloads model weights separately under
-their own terms with SHA-256 verification. See [LICENSE](LICENSE) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete notices, dataset
-attributions, and the `v0.3.0` retraction record.
+exclusively on `CC0-1.0` / `CC-BY-4.0` data) are **MIT-licensed** (see
+[LICENSE](LICENSE)). Runtime setup separately installs locked third-party
+Python dependencies (including `RapidOCR` `3.9.2` and its three SHA-256-pinned
+ONNX OCR models under **Apache-2.0**) and downloads the two MIT model weights
+with SHA-256 verification. No `CC BY-SA` or `CC BY-ND` components or weights are
+bundled, downloaded, or required. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dataset attributions,
+backbone notices, and the removal record for earlier releases.

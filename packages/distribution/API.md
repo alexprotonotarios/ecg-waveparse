@@ -17,17 +17,14 @@ WaveParse provenance and absolute artifact paths added. TypeScript declarations
 describe the existing engine metadata; Python TypedDict describes common result
 fields and leaves detailed evolving QA/provenance maps extensible.
 
-The optional `mode="trace"` (`{ mode: "trace" }` in JavaScript, `--mode trace`
-in the CLI) requests a bounded provisional tracing operation. It tries at most
-three sequential 1500-pixel centroid candidates and returns early when expected
-numeric lead support is present. Short panels are preserved before rhythm routing
-where the supported observation can replay exactly. Missing samples remain gaps.
-A trace bundle contains the numeric CSV and its bound preview; this mode does not
-publish measurement CSVs. Source comparison, lead identity, scale and waveform
-accuracy still require verification. The returned `waveparse.mode` records the
-operation; historical runs may omit it. The default `production` mode performs
-the full extraction and measurement checks. No population availability or clinical
-validation claim follows from the choice of mode.
+The default `production` mode runs the MIT clean-room 2-stage digitization stack
+(or lossless vector PDF extraction) with corroborated calibration and
+reference-free consistency checks. The legacy `mode="trace"` option (`{ mode:
+"trace" }` in JavaScript, `--mode trace` in the CLI) relied on the removed
+`Open-ECG-Digitizer` fallback and fails closed with `status: "failed"` starting
+in `v0.5.0`. The returned `waveparse.mode` records the requested operation;
+historical runs may omit it. No population availability or clinical validation
+claim follows from the choice of mode.
 
 The private subprocess protocol uses one versioned JSON request on stdin and
 newline-delimited events on stdout: `started`, followed by `result` or `error`.

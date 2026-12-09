@@ -40,7 +40,7 @@ async function copy(relative, destination = stage) {
 const referenceStub = 'export const LOCAL_REFERENCE_DIGITIZATIONS = [];';
 const plugins = [{ name: 'exclude-local-reference', setup(builder) {
   builder.onLoad({ filter: /\/local-reference\.ts$/ }, () => ({ contents: referenceStub, loader: 'ts' }));
-  builder.onLoad({ filter: /\/config\/(candidate-selector-calibration\.v2|digitizer-policy\.v[23])\.json$/ }, async ({ path: file }) => ({
+  builder.onLoad({ filter: /\/config\/(candidate-selector-calibration\.v2|digitizer-policy\.v[23]|release-runtime)\.json$/ }, async ({ path: file }) => ({
     contents: String(distributionResource(path.relative(root, file), await fs.readFile(file))), loader: 'json',
   }));
 }}];
@@ -120,7 +120,7 @@ for (const directory of [js, py]) {
   await fs.rm(path.join(directory, 'docs'), { recursive: true, force: true });
   await fs.mkdir(path.join(directory, 'docs'), { recursive: true });
   for (const file of distribution.documentation) await fs.copyFile(path.join(userDocs, file), path.join(directory, 'docs', file));
-  await fs.copyFile(path.join(root, 'LICENSE'), path.join(directory, 'LICENSE'));
+  await fs.copyFile(path.join(userDocs, 'LICENSE'), path.join(directory, 'LICENSE'));
   await fs.copyFile(path.join(userDocs, 'THIRD_PARTY_NOTICES.md'), path.join(directory, 'THIRD_PARTY_NOTICES.md'));
   await fs.rm(path.join(directory, 'LICENSES'), { recursive: true, force: true });
   for (const file of distribution.licences) await copy(file, directory);
@@ -151,6 +151,7 @@ for (const file of sourceFiles) {
   await copy(file, source);
 }
 await fs.writeFile(path.join(source, 'src/lib/local-reference.ts'), 'import type { KnownDigitization } from "./runs";\nexport const LOCAL_REFERENCE_DIGITIZATIONS: KnownDigitization[] = [];\n');
+await fs.copyFile(path.join(userDocs, 'LICENSE'), path.join(source, 'LICENSE'));
 await fs.copyFile(path.join(userDocs, 'README.md'), path.join(source, 'README.md'));
 await fs.copyFile(path.join(userDocs, 'THIRD_PARTY_NOTICES.md'), path.join(source, 'THIRD_PARTY_NOTICES.md'));
 await fs.mkdir(path.join(source, 'docs'), { recursive: true });

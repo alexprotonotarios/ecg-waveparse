@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ecg-waveparse"
-version = "0.4.0"
-description = "Local ECG image-to-signal digitization with a shared, versioned engine"
+version = "0.5.0"
+description = "Local ECG image-to-signal digitization with a shared, versioned MIT engine"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = {file = "LICENSE"}
 authors = [{name = "Alexandros Protonotarios"}]
-classifiers = ["Programming Language :: Python :: 3.12", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Typing :: Typed"]
+classifiers = ["License :: OSI Approved :: MIT License", "Programming Language :: Python :: 3.12", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Typing :: Typed"]
 
 [project.scripts]
 ecg-waveparse = "ecg_waveparse.__main__:main"
@@ -26,10 +26,10 @@ packages = ["src/ecg_waveparse"]
 ignore-vcs = true
 
 [tool.hatch.build.targets.sdist]
-include = ["src/ecg_waveparse", "pyproject.toml", "README.md", "LICENSE", "LICENSES", "THIRD_PARTY_NOTICES.md", "docs"]
+include = ["src/ecg_waveparse", "pyproject.toml", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "docs"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"LICENSE" = "ecg_waveparse/LICENSE"
 "THIRD_PARTY_NOTICES.md" = "ecg_waveparse/THIRD_PARTY_NOTICES.md"
 "README.md" = "ecg_waveparse/README.md"
 "docs" = "ecg_waveparse/docs"
-"LICENSES" = "ecg_waveparse/LICENSES"

@@ -1,1 +1,1 @@
-"""Reliability-focused extensions for the external Open-ECG-Digitizer."""
+"""WaveParse ECG digitization pipeline modules."""

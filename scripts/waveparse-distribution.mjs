@@ -13,6 +13,11 @@ export function distributionResource(relative, bytes) {
     value.rationale.selectorCalibration = 'Versioned layout and artifact-context risk priors apply only after structural gates. Incompatible parameter contracts and unsupported contexts disable the priors. Priors cannot make an unsafe candidate publishable.';
     return JSON.stringify(value, null, 2) + '\n';
   }
+  if (relative === 'config/release-runtime.json') {
+    const value = JSON.parse(bytes);
+    delete value.engine;
+    return JSON.stringify(value, null, 2) + '\n';
+  }
   return bytes;
 }
 

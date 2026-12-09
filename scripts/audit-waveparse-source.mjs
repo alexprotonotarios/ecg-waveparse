@@ -47,9 +47,40 @@ async function walk(dir) {
 await walk(root);
 files.sort((a, b) => a.path.localeCompare(b.path));
 assert.deepEqual(files.map(file => file.path).sort(), [...expected].sort(), 'Distribution inventory differs from source files');
-for (const required of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'LICENSES/Open-ECG-Digitizer-CC-BY-SA-4.0.txt']) {
+for (const required of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
   assert(files.some(file => file.path === required), `Missing release source: ${required}`);
 }
+const rootLicense = await fs.readFile(path.join(root, 'LICENSE'), 'utf8');
+assert(rootLicense.startsWith('MIT License\n'), 'Public distribution LICENSE must be the verbatim MIT License');
+const forbiddenLegacyFiles = new Set([
+  'LICENSES/Open-ECG-Digitizer-CC-BY-SA-4.0.txt',
+  'ecg_pipeline/lead_layouts_reliable.yml',
+  'ecg_pipeline/lead_layout_standard_6x2.yml',
+  'ecg_pipeline/lead_layout_standard_6x2_with_r1_ignored.yml',
+  'ecg_pipeline/lead_layout_standard_3x4.yml',
+  'ecg_pipeline/lead_layout_standard_3x4_with_r1.yml',
+  'ecg_pipeline/lead_layout_standard_12x1.yml',
+  'ecg_pipeline/fidelity_inference_wrapper.py',
+  'ecg_pipeline/reliable_signal_extractor.py',
+  'ecg_pipeline/compact_signal_extractor.py',
+  'ecg_pipeline/cpu_unet_lifetime.py',
+  'ecg_pipeline/cpu_unet_decoder_lifetime.py',
+  'ecg_pipeline/probability_path.py',
+  'ecg_pipeline/decoder_coordinates.py',
+  'ecg_pipeline/decoder_panel_observation.py',
+  'ecg_pipeline/provisional_layout_identifier.py',
+  'ecg_pipeline/fixed_row_signal_extractor.py',
+  'ecg_pipeline/source_rhythm_assignment.py',
+]);
+for (const file of files) {
+  assert(!forbiddenLegacyFiles.has(file.path), `Removed CC BY-SA legacy file present: ${file.path}`);
+}
+const runtimeManifest = JSON.parse(await fs.readFile(path.join(root, 'config/waveparse-runtime.json'), 'utf8'));
+for (const forbiddenKey of ['engineCommit', 'sourceUrl', 'sourceFiles', 'models']) {
+  assert(!(forbiddenKey in runtimeManifest), `Removed legacy runtime key present: ${forbiddenKey}`);
+}
+assert(Array.isArray(runtimeManifest.cleanroomModels) && runtimeManifest.cleanroomModels.length === 2, 'Expected 2 MIT cleanroomModels entries');
+assert(runtimeManifest.cleanroomModels.every(model => model.license === 'MIT'), 'All cleanroomModels must declare MIT license');
 const stub = await fs.readFile(path.join(root, 'src/lib/local-reference.ts'), 'utf8');
 assert(/LOCAL_REFERENCE_DIGITIZATIONS: KnownDigitization\[\] = \[\]/.test(stub), 'Private reference source was not stubbed');
 const report = { schemaVersion: 1, fileCount: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0),

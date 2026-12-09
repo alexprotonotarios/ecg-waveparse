@@ -47,11 +47,19 @@ for name in names:
   const jsRuntime = path.join(scratch, 'node_modules/ecg-waveparse/runtime');
   const pyRuntime = String(execFileSync(consumerPython, ['-c', 'from ecg_waveparse import _resources; print(_resources())'], { cwd: scratch })).trim();
   for (const directory of [path.dirname(jsRuntime), path.dirname(pyRuntime)]) {
-    assert((await fs.readFile(path.join(directory, 'THIRD_PARTY_NOTICES.md'), 'utf8')).includes('CC BY-SA 4.0'));
+    assert((await fs.readFile(path.join(directory, 'LICENSE'), 'utf8')).startsWith('MIT License\n'), 'Installed package LICENSE must be verbatim MIT License');
+    const notices = await fs.readFile(path.join(directory, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+    assert(notices.includes('MIT') && notices.includes('RapidOCR') && notices.includes('Apache-2.0'));
     assert.deepEqual((await fs.readdir(path.join(directory, 'docs'))).sort(), ['API.md']);
     const readme = await fs.readFile(path.join(directory, 'README.md'), 'utf8');
     assert(!/benchmark|\bARVC\b|SEM-16|FINAL-EVALUATION/i.test(readme), 'Development material in installed README');
-    assert.equal(createHash('sha256').update(await fs.readFile(path.join(directory, 'LICENSES/Open-ECG-Digitizer-CC-BY-SA-4.0.txt'))).digest('hex'), 'a1fdc6cdcf6bf2e6c0059da8f87108c7003fd7d1a2093179e7cb5767c7c6876b');
+    await assert.rejects(fs.access(path.join(directory, 'LICENSES/Open-ECG-Digitizer-CC-BY-SA-4.0.txt')));
+    const runtimeCfg = JSON.parse(await fs.readFile(path.join(directory, 'runtime/config/waveparse-runtime.json'), 'utf8'));
+    for (const forbiddenKey of ['engineCommit', 'sourceUrl', 'sourceFiles', 'models']) {
+      assert(!(forbiddenKey in runtimeCfg), `Unexpected legacy runtime manifest key: ${forbiddenKey}`);
+    }
+    assert.equal(runtimeCfg.cleanroomModels.length, 2);
+    assert(runtimeCfg.cleanroomModels.every(model => model.license === 'MIT'));
   }
   const manifest = JSON.parse(await fs.readFile(path.join(jsRuntime, 'payload-manifest.json'), 'utf8'));
   assert.deepEqual(Object.keys(manifest.files).sort(), [...distribution.runtimeFiles, 'cli.cjs', 'runner.cjs', 'runtime_setup.py'].sort());

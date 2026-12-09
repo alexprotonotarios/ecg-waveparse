@@ -143,6 +143,9 @@ async function main() {
   mode = request.mode === "trace" ? "trace" : "production"
   const runtimeDir = request.runtimeDir ? path.resolve(textField(request, "runtimeDir")) : runtimeDirectory(RESOURCE_ROOT)
   process.env.OPEN_ECG_DIGITIZER_DIR = path.join(runtimeDir, "engine")
+  process.env.WAVEPARSE_CLEANROOM_WEIGHTS_DIR = path.join(runtimeDir, "engine", "cleanroom")
+  process.env.WAVEPARSE_NEURAL_ENGINE = "cleanroom"
+  process.env.WAVEPARSE_CLEANROOM_ONLY = "1"
   process.env.ECG_DIGITIZER_DEVICE = device
   let stageStarted=performance.now()
   await checkRuntime(runtimeDir)

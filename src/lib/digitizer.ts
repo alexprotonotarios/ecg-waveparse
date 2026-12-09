@@ -368,6 +368,16 @@ export async function digitizeRun(
     }
   }
 
+  const cleanroomOnly = process.env.WAVEPARSE_CLEANROOM_ONLY === "1"
+  if (cleanroomOnly && (options.candidateMode === "trace" || options.candidateMode === "exhaustive")) {
+    return {
+      status: "failed",
+      message:
+        "Legacy provisional trace mode was removed in WaveParse v0.5.0 with the Open-ECG-Digitizer fallback; use default production mode.",
+      updatedAt: new Date().toISOString(),
+    }
+  }
+
   if (options.candidateMode !== "trace" && options.candidateMode !== "exhaustive") {
     const neuralStarted = performance.now()
     const neuralResult = await tryNeuralDigitizeRun(run, verifiedSourceSha256, {
@@ -376,6 +386,13 @@ export async function digitizeRun(
     if (neuralResult) {
       options.onStage?.("neural_3x4_digitizer", performance.now() - neuralStarted)
       return neuralResult
+    }
+    if (cleanroomOnly) {
+      return {
+        status: "failed",
+        message: "WaveParse clean-room MIT digitization did not produce a usable result; source image preserved.",
+        updatedAt: new Date().toISOString(),
+      }
     }
   }
 
