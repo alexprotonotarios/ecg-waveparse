@@ -111,6 +111,9 @@ import onnxruntime as ort
 ort.disable_telemetry_events()
 import torch, cv2, numpy, scipy, pandas, rapidocr
 sys.path.insert(0, sys.argv[2])
+from ecg_pipeline.cleanroom.grid_rectifier_v5 import WaveParseGridRectifierV5
+from ecg_pipeline.cleanroom.grid_aligner_v10 import WaveParseGridAlignerV10
+from ecg_pipeline.cleanroom.gridformer_v7 import WaveParseGridFormerV7
 from ecg_pipeline.cleanroom.pipeline import WaveParseCleanRoomDigitizer
 from ecg_pipeline.native_grid_digitizer import trace_path
 import matplotlib
@@ -136,7 +139,24 @@ print(json.dumps({"rapidocrRoot": str(Path(rapidocr.__file__).parent), "plotting
     subprocess.run([str(python), "-m", "pip", "check"], check=True, capture_output=True, text=True, timeout=60)
 
 
-def doctor(directory: Path, resources: Path, manifest: dict, device: str, *, require_receipt: bool = True) -> dict:
+def models_for_quality(manifest: dict, quality: str) -> list[dict]:
+    if quality not in ("fast", "flagship"):
+        raise RuntimeError("quality must be fast or flagship.")
+    cleanroom_models = list(manifest.get("cleanroomModels") or [])
+    if not cleanroom_models:
+        raise RuntimeError("Runtime manifest contains no clean-room MIT models.")
+    if quality == "fast":
+        return cleanroom_models
+    optional_models = [
+        m for m in (manifest.get("optionalModels") or [])
+        if m.get("quality") == "flagship" or "flagship" in (m.get("qualities") or [])
+    ]
+    if not optional_models:
+        raise RuntimeError("Runtime manifest contains no optional flagship MIT models.")
+    return cleanroom_models + optional_models
+
+
+def doctor(directory: Path, resources: Path, manifest: dict, device: str, quality: str = "fast", *, require_receipt: bool = True) -> dict:
     assert_storage_write(directory)
     verify_toolchain(manifest)
     if device not in ("cpu", "mps") or (device == "mps" and host_target() != "darwin-arm64"):
@@ -146,33 +166,50 @@ def doctor(directory: Path, resources: Path, manifest: dict, device: str, *, req
         receipt = json.loads((directory / "installed.json").read_text())
         if receipt.get("manifestSha256") != expected_manifest or receipt.get("target") != host_target():
             raise RuntimeError("Installed runtime belongs to a different manifest or platform; run setup for this release.")
-    cleanroom_models = manifest.get("cleanroomModels")
-    if not cleanroom_models:
-        raise RuntimeError("Runtime manifest contains no clean-room MIT models.")
+    required_models = models_for_quality(manifest, quality)
+    optional_paths = {m["path"] for m in (manifest.get("optionalModels") or [])}
     engine = directory / "engine"
-    for model in cleanroom_models:
+    for model in required_models:
         file = engine / model["path"]
         if not file.is_file() or file.is_symlink() or digest(file) != model["sha256"]:
+            if model["path"] in optional_paths:
+                raise RuntimeError(
+                    f"Optional flagship MIT model missing or invalid: {model['path']}. "
+                    "Run 'ecg-waveparse setup --quality flagship' to install it."
+                )
             raise RuntimeError(f"Clean-room MIT model integrity mismatch: {model['path']}")
     requirement = resources / manifest["platforms"][host_target()]["requirements"]
     if digest(requirement) != manifest["platforms"][host_target()]["requirementsSha256"]:
         raise RuntimeError("Packaged requirements lock was modified.")
     verify_dependencies(engine / ".venv/bin/python", requirement, resources, device)
-    return {"ok": True, "target": host_target(), "runtimeDir": str(directory), "manifestSha256": expected_manifest, "device": device, "plottingBackend": "Agg"}
+    return {
+        "ok": True,
+        "target": host_target(),
+        "runtimeDir": str(directory),
+        "manifestSha256": expected_manifest,
+        "device": device,
+        "quality": quality,
+        "plottingBackend": "Agg",
+    }
 
 
-def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict:
+def setup(directory: Path, resources: Path, manifest: dict, device: str, quality: str = "fast") -> dict:
     assert_storage_write(directory)
     verify_toolchain(manifest)
-    cleanroom_models = manifest.get("cleanroomModels")
-    if not cleanroom_models:
-        raise RuntimeError("Runtime manifest contains no clean-room MIT models.")
+    required_models = models_for_quality(manifest, quality)
     directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = directory.with_name(directory.name + ".setup.lock")
     with lock_path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if (directory / "installed.json").exists():
-            return doctor(directory, resources, manifest, device)
+            expected_manifest = digest(resources / "config/waveparse-runtime.json")
+            receipt = json.loads((directory / "installed.json").read_text())
+            if receipt.get("manifestSha256") != expected_manifest or receipt.get("target") != host_target():
+                raise RuntimeError("Installed runtime belongs to a different manifest or platform; choose a new --runtime-dir or reinstall.")
+            engine = directory / "engine"
+            for model in required_models:
+                download(model["url"], engine / model["path"], model["sha256"])
+            return doctor(directory, resources, manifest, device, quality)
         if directory.exists():
             raise RuntimeError("An incomplete runtime exists at the destination. Choose a new --runtime-dir; existing files were preserved.")
         stage = directory.with_name(directory.name + ".partial")
@@ -180,7 +217,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict
         assert_storage_write(stage)
         engine = stage / "engine"
         engine.mkdir(exist_ok=True)
-        for model in cleanroom_models:
+        for model in required_models:
             download(model["url"], engine / model["path"], model["sha256"])
         python = engine / ".venv/bin/python"
         if not python.exists():
@@ -193,7 +230,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict
         if digest(requirements) != manifest["platforms"][host_target()]["requirementsSha256"]:
             raise RuntimeError("Packaged runtime lock was modified.")
         run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--require-hashes", "--no-deps", "--only-binary=:all:", "--no-binary=antlr4-python3-runtime", "--no-build-isolation", "-r", str(requirements)], storage_directory=engine)
-        doctor(stage, resources, manifest, device, require_receipt=False)
+        doctor(stage, resources, manifest, device, quality, require_receipt=False)
         # Relocate text entry points before atomic activation. Interpreter
         # symlinks continue to point to the user-provided base Python.
         for script in (engine / ".venv/bin").iterdir():
@@ -208,7 +245,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str) -> dict
         assert_storage_write(stage, len(receipt.encode()))
         (stage / "installed.json").write_text(receipt)
         stage.rename(directory)
-        return doctor(directory, resources, manifest, device)
+        return doctor(directory, resources, manifest, device, quality)
 
 
 def main() -> None:
@@ -218,12 +255,13 @@ def main() -> None:
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--workspace-dir", type=Path)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps"])
+    parser.add_argument("--quality", default="fast", choices=["fast", "flagship"])
     args = parser.parse_args()
     resources = args.resource_root.resolve()
     manifest = json.loads((resources / "config/waveparse-runtime.json").read_text())
     directory = (args.runtime_dir or default_directory(manifest)).resolve()
     operation = setup if args.operation == "setup" else doctor
-    result = operation(directory, resources, manifest, args.device)
+    result = operation(directory, resources, manifest, args.device, args.quality)
     if args.workspace_dir:
         args.workspace_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         assert_storage_write(args.workspace_dir, len(b"waveparse"))

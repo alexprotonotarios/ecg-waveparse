@@ -1,21 +1,38 @@
 {
   "schemaVersion": 1,
-  "runtimeId": "waveparse-0.5.0-mit",
+  "runtimeId": "waveparse-0.6.0-mit",
   "node": "22.22.2",
   "python": "3.12.9",
   "cleanroomModels": [
     {
-      "path": "cleanroom/v3/grid-rectifier-v4/waveparse-grid-rectifier-v4-fp16.pt",
-      "bytes": 49149403,
-      "sha256": "43901c536576459de6080456cde846ba8c4c4d34c73a30b51c8fb789de61fce4",
-      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.5.0/waveparse-grid-rectifier-v4-fp16.pt",
+      "path": "cleanroom/v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-fp16.pt",
+      "bytes": 119216546,
+      "sha256": "ceb036828bf6a8499b409a0fe289b4c81e28bec2f268e31041a0b20e36b3b180",
+      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.6.0/waveparse-grid-rectifier-v5-fp16.pt",
       "license": "MIT"
     },
     {
-      "path": "cleanroom/v3/lead-decoder-gridformer-v6d-zerod0/waveparse-gridformer-v6d-zerod0-fp16.pt",
-      "bytes": 129368359,
-      "sha256": "6bea5351a9450ca8c529c19cb51a63cccd77b098ce33651e5f65fcca761dcb1e",
-      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.5.0/waveparse-gridformer-v6d-zerod0-fp16.pt",
+      "path": "cleanroom/v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v101-fp16.pt",
+      "bytes": 10559383,
+      "sha256": "a7e8ca1c4c97424f6a789a35de96e79bb71c4afb669e57724427b54f6e99949d",
+      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.6.0/waveparse-grid-aligner-v101-fp16.pt",
+      "license": "MIT"
+    },
+    {
+      "path": "cleanroom/v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
+      "bytes": 214930482,
+      "sha256": "a91330c981acbc81e82759e1732e87c774d6fcb061205b9e362e7d0023fc6365",
+      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.6.0/waveparse-gridformer-v71-convnext-base-fp16.pt",
+      "license": "MIT"
+    }
+  ],
+  "optionalModels": [
+    {
+      "quality": "flagship",
+      "path": "cleanroom/v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
+      "bytes": 214452947,
+      "sha256": "f15a3ba45d204cba39fe9c9ac97cf7e97d62ec09e5e5b8f8b18b9ab5d846ebe0",
+      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.6.0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
       "license": "MIT"
     }
   ],

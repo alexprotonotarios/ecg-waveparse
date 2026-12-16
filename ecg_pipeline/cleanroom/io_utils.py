@@ -232,12 +232,16 @@ def compute_cleanroom_clinical_quality(
         cal_conflict = bool(calibration.get("conflict", False))
         for w in calibration.get("warnings") or []:
             warnings.append(str(w))
-    rescued_leads = set(str(x) for x in (dig.metadata.get("tallAmplitudeRescuedLeads") or []))
+    meta = dig.metadata if isinstance(dig.metadata, dict) else {}
+    rescued_leads = set(str(x) for x in (meta.get("tallAmplitudeRescuedLeads") or []))
+    ens_meta = meta.get("twoDecoderEnsemble") if isinstance(meta.get("twoDecoderEnsemble"), dict) else None
+    per_lead_dis_meta = ens_meta.get("perLeadDisagreement") if isinstance(ens_meta, dict) and isinstance(ens_meta.get("perLeadDisagreement"), dict) else {}
     per_lead: dict[str, Any] = {}
     for ld in ALL_12_LEADS:
         sig = dig.leads_uv.get(ld)
         conf = dig.confidence.get(ld)
         is_rescued = ld in rescued_leads
+        ld_dis = per_lead_dis_meta.get(ld) if isinstance(per_lead_dis_meta.get(ld), dict) else None
         if sig is None:
             per_lead[ld] = {"coverage": 0.0, "meanConfidence": 0.0, "p05Confidence": 0.0, "gapIntervalsSec": [], "lowConfidenceIntervalsSec": [], "tallAmplitudeRescued": is_rescued}
             warnings.append(f"Lead {ld} missing")
@@ -273,7 +277,7 @@ def compute_cleanroom_clinical_quality(
         # Rescued tall-QRS leads unlock the full ±40 mm crop span (warn near physical edge >= 3850 uV);
         # unrescued leads retain the ±30 mm row-mask proximity warning (>= 2880 uV).
         near_crop_limit = (max_abs_uv >= 3850.0) if is_rescued else (max_abs_uv >= 2880.0)
-        per_lead[ld] = {
+        ld_entry: dict[str, Any] = {
             "coverage": round(cov, 4),
             "meanConfidence": round(mean_c, 4),
             "p05Confidence": round(p05_c, 4),
@@ -283,6 +287,10 @@ def compute_cleanroom_clinical_quality(
             "tallAmplitudeRescued": is_rescued,
             "nearVerticalCropLimit": near_crop_limit,
         }
+        if ld_dis is not None:
+            ld_entry["disagreementMedianUv"] = ld_dis.get("medianUv")
+            ld_entry["disagreementP95Uv"] = ld_dis.get("p95Uv")
+        per_lead[ld] = ld_entry
         if cov < 0.99:
             warnings.append(f"Lead {ld} coverage is {cov * 100:.1f}%")
         if p05_c < 0.70:
@@ -311,7 +319,7 @@ def compute_cleanroom_clinical_quality(
             dig.leads_uv["I"][e0:e1] + dig.leads_uv["III"][e0:e1],
             dig.leads_uv["II"][e0:e1],
         )
-    em_meta = dig.metadata.get("electromagneticCoupling") if isinstance(dig.metadata, dict) else None
+    em_meta = meta.get("electromagneticCoupling") if isinstance(meta, dict) else None
     pre_ein_raw = em_meta.get("preProjectionEinthoven") if isinstance(em_meta, dict) else None
     pre_ein_rmse = pre_ein_raw.get("rmseUv") if isinstance(pre_ein_raw, dict) else None
     pre_ein_corr = pre_ein_raw.get("corr") if isinstance(pre_ein_raw, dict) else None
@@ -327,7 +335,7 @@ def compute_cleanroom_clinical_quality(
         src_lbl = "Pre-projection Einthoven" if (pre_ein_corr is not None and (ein_corr is None or float(pre_ein_corr) < float(ein_corr))) else "Einthoven"
         warnings.append(f"{src_lbl} correlation low ({eff_ein_corr:.3f})")
 
-    # 3) Goldberger's law: aVR + aVL + aVF == 0 (informational only)
+    # 3) Goldberger's law: aVR + aVL + aVF == 0 (informational only; some clinical ECG exports use non-Goldberger augmented conventions)
     gold_rms = None
     m_g = np.isfinite(dig.leads_uv["aVR"]) & np.isfinite(dig.leads_uv["aVL"]) & np.isfinite(dig.leads_uv["aVF"])
     if m_g.sum() >= 250:
@@ -335,24 +343,108 @@ def compute_cleanroom_clinical_quality(
         s_g = s_g - np.median(s_g)
         gold_rms = round(float(np.sqrt(np.mean(s_g ** 2))), 2)
 
+    # 4) Cycle 22C: Structural, resolution, and dual-backbone ensemble uncertainty signals (0/40 false triggers on Dev-40)
+    layout_fallback = bool(meta.get("layoutFallback", False))
+    nonplanar_p95_mm = float(meta.get("nonplanarP95Mm", 0.0) or 0.0)
+    src_shape = meta.get("sourceImageShape")
+    source_min_dim_px = (
+        int(min(int(src_shape[0]), int(src_shape[1])))
+        if isinstance(src_shape, (list, tuple)) and len(src_shape) >= 2 and int(src_shape[0]) > 0 and int(src_shape[1]) > 0
+        else None
+    )
+    ens_dis_p95 = float(ens_meta["disagreementP95Uv"]) if (isinstance(ens_meta, dict) and ens_meta.get("disagreementP95Uv") is not None) else None
+    max_lead_dis_p95 = float(ens_meta["maxLeadDisagreementP95Uv"]) if (isinstance(ens_meta, dict) and ens_meta.get("maxLeadDisagreementP95Uv") is not None) else None
+    high_dis_leads_120 = sum(
+        1 for v in per_lead.values()
+        if v.get("disagreementP95Uv") is not None and float(v["disagreementP95Uv"]) > 120.0
+    )
+
+    if layout_fallback:
+        warnings.append("Layout inferred via geometry fallback without confirmed printed lead labels")
+    if nonplanar_p95_mm >= 6.0:
+        warnings.append(f"Severe 3D paper crumpling/non-planarity ({nonplanar_p95_mm:.1f} mm)")
+    if source_min_dim_px is not None and source_min_dim_px < 700:
+        warnings.append(f"Low native image resolution ({source_min_dim_px} px short side)")
+    if ens_dis_p95 is not None and ens_dis_p95 > 25.0:
+        warnings.append(f"High dual-backbone ensemble disagreement (p95={ens_dis_p95:.1f} uV)")
+    if max_lead_dis_p95 is not None and max_lead_dis_p95 > 45.0:
+        warnings.append(f"Elevated per-lead dual-backbone disagreement (max p95={max_lead_dis_p95:.1f} uV)")
+
     low_cov_leads_85 = sum(1 for v in per_lead.values() if v["coverage"] < 0.85)
     low_cov_leads_90 = sum(1 for v in per_lead.values() if v["coverage"] < 0.90)
-    hard_fail = (
-        cal_conflict
-        or low_cov_leads_85 >= 1
-        or low_cov_leads_90 >= 2
-        or (short_corr is not None and short_corr < 0.85)
-        or (short_rmse is not None and short_rmse > 120.0)
-        or (eff_ein_rmse is not None and eff_ein_rmse > 120.0)
-        or (eff_ein_corr is not None and eff_ein_corr < 0.90)
-    )
+    low_p05_leads_70 = sum(1 for v in per_lead.values() if v["p05Confidence"] < 0.70)
+    low_p05_leads_50 = sum(1 for v in per_lead.values() if v["p05Confidence"] < 0.50)
+    min_mean_conf = min((float(v["meanConfidence"]) for v in per_lead.values()), default=1.0)
+    min_p05_conf = min((float(v["p05Confidence"]) for v in per_lead.values()), default=1.0)
+
+    refusal_reasons: list[str] = []
+    if cal_conflict:
+        refusal_reasons.append("calibration_conflict")
+    if low_cov_leads_85 >= 1 or low_cov_leads_90 >= 2:
+        refusal_reasons.append("severe_coverage_loss")
+    if (short_corr is not None and short_corr < 0.85) or (short_rmse is not None and short_rmse > 120.0):
+        refusal_reasons.append("short_vs_long_lead_ii_mismatch")
+    if (eff_ein_rmse is not None and eff_ein_rmse > 120.0) or (eff_ein_corr is not None and eff_ein_corr < 0.90):
+        refusal_reasons.append("einthoven_law_violation")
+    if low_p05_leads_50 >= 3 or min_mean_conf < 0.65:
+        refusal_reasons.append("severe_low_decoder_confidence")
+    if (ens_dis_p95 is not None and ens_dis_p95 > 75.0) or high_dis_leads_120 >= 2:
+        refusal_reasons.append("severe_ensemble_disagreement")
+    if layout_fallback and (
+        nonplanar_p95_mm >= 5.0
+        or (source_min_dim_px is not None and source_min_dim_px < 700)
+        or (eff_ein_rmse is not None and eff_ein_rmse > 45.0)
+        or (short_rmse is not None and short_rmse > 35.0)
+        or low_p05_leads_70 >= 2
+        or (ens_dis_p95 is not None and ens_dis_p95 > 25.0)
+    ):
+        refusal_reasons.append("unverified_fallback_layout_with_degradation")
+    if nonplanar_p95_mm >= 20.0 or (
+        nonplanar_p95_mm >= 12.0
+        and (
+            (eff_ein_rmse is not None and eff_ein_rmse > 55.0)
+            or (short_rmse is not None and short_rmse > 45.0)
+            or low_p05_leads_70 >= 2
+            or (ens_dis_p95 is not None and ens_dis_p95 > 30.0)
+        )
+    ):
+        refusal_reasons.append("extreme_3d_crumple_deformation")
+
+    hard_fail = len(refusal_reasons) > 0
     disposition = "review_required" if hard_fail else ("usable_with_warnings" if warnings else "usable")
+
+    # Continuous calibrated [0, 1] uncertainty score for downstream clinical triage
+    u_parts = [
+        min(1.0, (eff_ein_rmse or 0.0) / 120.0),
+        min(1.0, (short_rmse or 0.0) / 120.0),
+        min(1.0, max(0.0, (0.90 - min_p05_conf) / 0.45)),
+        min(1.0, max(0.0, (nonplanar_p95_mm - 4.0) / 16.0)),
+        min(1.0, (ens_dis_p95 or 0.0) / 75.0),
+        0.55 if layout_fallback else 0.0,
+        0.45 if (source_min_dim_px is not None and source_min_dim_px < 700) else 0.0,
+    ]
+    uncertainty_score = round(min(1.0, max(u_parts)), 4)
+
     return {
         "disposition": disposition,
+        "refuseAutomaticInterpretation": hard_fail,
+        "refusalReasons": refusal_reasons,
+        "uncertaintyScore01": uncertainty_score,
         "warnings": warnings,
         "layoutDetected": layout,
         "wasDewarped": was_dewarped,
         "phasePixels": phase_pixels,
+        "uncertaintySignals": {
+            "layoutFallback": layout_fallback,
+            "nonplanarP95Mm": round(nonplanar_p95_mm, 3),
+            "sourceMinDimPx": source_min_dim_px,
+            "ensembleDisagreementP95Uv": ens_dis_p95,
+            "maxLeadDisagreementP95Uv": max_lead_dis_p95,
+            "einthovenEffectiveRmseUv": eff_ein_rmse,
+            "shortVsLongIIRmseUv": short_rmse,
+            "minLeadP05Confidence": round(min_p05_conf, 4),
+            "minLeadMeanConfidence": round(min_mean_conf, 4),
+        },
         "physicsSelfChecks": {
             "shortVsLongII": {"rmseUv": short_rmse, "corr": short_corr, "shiftSamples": short_lag},
             "einthovenIPlusIIIvsII": {"rmseUv": ein_rmse, "corr": ein_corr, "shiftSamples": ein_lag},

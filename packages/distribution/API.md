@@ -3,7 +3,7 @@
 | Capability | JavaScript / TypeScript | Python |
 | --- | --- | --- |
 | Configure | `new Digitizer({workspaceDir, runtimeDir?})` | `Digitizer(workspace_dir=..., runtime_dir=None)` |
-| Digitize | `await digitize(inputPath, {device?, mode?, timeoutMs?, signal?, onProgress?})` | `digitize(input_path, device="cpu", mode="production", timeout_ms=1800000)` |
+| Digitize | `await digitize(inputPath, {device?, quality?, mode?, timeoutMs?, signal?, onProgress?})` | `digitize(input_path, device="cpu", quality="fast", mode="production", timeout_ms=1800000)` |
 | Async Python | — | `await digitize_async(...)` |
 | Read | `await getRun(runId)` | `get_run(run_id)` / `await get_run_async(run_id)` |
 | Interpreter evidence | `await getEvidence(runId)` | `get_evidence(run_id)` / `await get_evidence_async(run_id)` |
@@ -11,20 +11,45 @@
 
 Inputs: local PNG/JPEG/WebP/single-frame TIFF/PDF paths, at most 50 MB, 80 million
 decoded pixels and 32,768 pixels on either edge. Source decoding and capture
-preflight run before admission. Unsupported devices, protocol versions and timeout
-bounds are rejected. Result JSON keeps the engine's fields, with schema version,
-WaveParse provenance and absolute artifact paths added. TypeScript declarations
-describe the existing engine metadata; Python TypedDict describes common result
-fields and leaves detailed evolving QA/provenance maps extensible.
+preflight run before admission. Unsupported devices, quality presets, protocol
+versions and timeout bounds are rejected. Result JSON keeps the engine's fields,
+with schema version, WaveParse provenance and absolute artifact paths added.
+TypeScript declarations describe the existing engine metadata; Python TypedDict
+describes common result fields and leaves detailed evolving QA/provenance maps
+extensible.
 
-The default `production` mode runs the MIT clean-room 2-stage digitization stack
-(or lossless vector PDF extraction) with corroborated calibration and
-reference-free consistency checks. The legacy `mode="trace"` option (`{ mode:
+The default `production` mode runs the MIT clean-room 3-stage digitization stack
+(or lossless vector PDF extraction) with corroborated calibration,
+reference-free physics checks, and fail-closed automatic-interpretation refusal
+gating. The `quality` option selects `"fast"` (default: `RectV5 +
+GridAlignerV10.1 + GFv7.1 ConvNeXt-Base`, `~344.7 MB`) or `"flagship"` (opt-in
+dual-backbone ensemble adding `GFv7.1 SwinV2-Base`, `+214.5 MB`, installed via
+`ecg-waveparse setup --quality flagship`). Requesting `"flagship"` without the
+optional checkpoint installed fails closed with `runtime_unavailable`. The
+returned `waveparse.quality` records the preset used.
+
+Each completed clean-room result also records fail-closed clinical QA fields on
+both `reliability` and `digitizer.candidates[0].qa`:
+
+- `refuseAutomaticInterpretation` (`boolean`): `true` when severe geometry,
+  low-resolution, unverified-fallback, physics-consistency, confidence, or
+  cross-backbone disagreement signals advise against automated downstream ECG
+  interpretation without human source review.
+- `refusalReasons` (`string[]`, optional): machine-readable refusal triggers
+  (e.g., `extreme_3d_crumple_deformation`, `unverified_fallback_layout_with_degradation`,
+  `low_trace_confidence`, `physics_self_check_failure`, `high_ensemble_disagreement`).
+- `uncertaintyScore01` (`number`, optional): continuous calibrated `[0, 1]`
+  uncertainty score derived from reference-free geometry, confidence, physics,
+  and ensemble disagreement signals.
+- `uncertaintySignals` (`Record<string, unknown>`, optional): raw reference-free
+  diagnostic metrics feeding the refusal gate and uncertainty score.
+
+The legacy `mode="trace"` option (`{ mode:
 "trace" }` in JavaScript, `--mode trace` in the CLI) relied on the removed
 `Open-ECG-Digitizer` fallback and fails closed with `status: "failed"` starting
 in `v0.5.0`. The returned `waveparse.mode` records the requested operation;
 historical runs may omit it. No population availability or clinical validation
-claim follows from the choice of mode.
+claim follows from the choice of mode or quality preset.
 
 The private subprocess protocol uses one versioned JSON request on stdin and
 newline-delimited events on stdout: `started`, followed by `result` or `error`.

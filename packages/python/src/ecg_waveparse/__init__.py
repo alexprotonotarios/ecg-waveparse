@@ -10,7 +10,7 @@ import signal
 import subprocess
 from typing import Any, NotRequired, TypedDict
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 
 class RunAsset(TypedDict):
@@ -147,11 +147,11 @@ class Digitizer:
             raise
         return _decode(stdout, stderr, process.returncode)
 
-    def digitize(self, input_path: str | Path, *, device: str = "cpu", mode: str = "production", timeout_ms: int = 1_800_000) -> RunResult:
-        return self._request("digitize", inputPath=str(Path(input_path).resolve()), device=device, mode=mode, timeoutMs=timeout_ms)
+    def digitize(self, input_path: str | Path, *, device: str = "cpu", mode: str = "production", quality: str = "fast", timeout_ms: int = 1_800_000) -> RunResult:
+        return self._request("digitize", inputPath=str(Path(input_path).resolve()), device=device, mode=mode, quality=quality, timeoutMs=timeout_ms)
 
-    async def digitize_async(self, input_path: str | Path, *, device: str = "cpu", mode: str = "production", timeout_ms: int = 1_800_000) -> RunResult:
-        return await self._request_async("digitize", inputPath=str(Path(input_path).resolve()), device=device, mode=mode, timeoutMs=timeout_ms)
+    async def digitize_async(self, input_path: str | Path, *, device: str = "cpu", mode: str = "production", quality: str = "fast", timeout_ms: int = 1_800_000) -> RunResult:
+        return await self._request_async("digitize", inputPath=str(Path(input_path).resolve()), device=device, mode=mode, quality=quality, timeoutMs=timeout_ms)
 
     def get_run(self, run_id: str) -> RunResult | None:
         return self._request("get", runId=run_id)

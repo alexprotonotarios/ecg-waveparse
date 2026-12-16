@@ -85,6 +85,26 @@ from ecg_pipeline.cleanroom.models import (
     build_aligner_v8_input,
     build_page_refiner_ref_channels,
 )
+from ecg_pipeline.cleanroom.grid_aligner_v9 import (
+    ALIGN_V9_H,
+    ALIGN_V9_SPAN_X_MM,
+    ALIGN_V9_SPAN_Y_MM,
+    ALIGN_V9_W,
+    FLOW_V9_H,
+    FLOW_V9_W,
+    WaveParseGridAlignerV9,
+    build_aligner_v9_input,
+)
+from ecg_pipeline.cleanroom.grid_aligner_v10 import (
+    ALIGN_V10_H,
+    ALIGN_V10_SPAN_X_MM,
+    ALIGN_V10_SPAN_Y_MM,
+    ALIGN_V10_W,
+    FLOW_V10_H,
+    FLOW_V10_W,
+    WaveParseGridAlignerV10,
+    build_aligner_v10_input,
+)
 from ecg_pipeline.cleanroom.synth_data import (
     ALL_12_LEADS,
     CROP_ALIGN_H,
@@ -119,9 +139,57 @@ from ecg_pipeline.cleanroom.io_utils import DigitizationOutput, _subpixel_peak_1
 from ecg_pipeline.universal_layout import (
     UniversalLayoutDetection,
     detect_universal_layout,
+    detect_universal_layout_with_orientation,
 )
 
 DEFAULT_CLEANROOM_WEIGHTS_DIR = Path("/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1")
+
+PUBLIC_MIT_V06_RECTIFIER_CANDIDATES: tuple[str, ...] = (
+    "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-fp16.pt",
+    "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-best-fp16.pt",
+    "waveparse-grid-rectifier-v5-fp16.pt",
+)
+PUBLIC_MIT_V06_ALIGNER_CANDIDATES: tuple[str, ...] = (
+    "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v101-fp16.pt",
+    "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v10-best-fp16.pt",
+    "waveparse-grid-aligner-v101-fp16.pt",
+)
+PUBLIC_MIT_V06_DECODER_CANDIDATES: tuple[str, ...] = (
+    "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
+    "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
+    "waveparse-gridformer-v71-convnext-base-fp16.pt",
+)
+PUBLIC_MIT_V06_SECONDARY_DECODER_CANDIDATES: tuple[str, ...] = (
+    "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
+    "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-latest-fp16.pt",
+    "waveparse-gridformer-v71-swinv2-base-fp16.pt",
+)
+PUBLIC_MIT_V06_BILAT_DX_MM = 2.8
+PUBLIC_MIT_V06_BILAT_RANGE_MM = 0.08
+
+
+def resolve_public_mit_weights(quality: str = "fast") -> dict[str, Path | None]:
+    """Resolve the v0.6.0 pure-MIT (0%-D0) hybrid model stack ('fast' solo or 'flagship' 2-backbone)."""
+    if quality not in ("fast", "flagship"):
+        raise ValueError(f"Unsupported quality preset {quality!r}; expected 'fast' or 'flagship'.")
+    rect = resolve_cleanroom_weight(PUBLIC_MIT_V06_RECTIFIER_CANDIDATES)
+    align = resolve_cleanroom_weight(PUBLIC_MIT_V06_ALIGNER_CANDIDATES)
+    dec = resolve_cleanroom_weight(PUBLIC_MIT_V06_DECODER_CANDIDATES)
+    sec: Path | None = None
+    if quality == "flagship":
+        sec = resolve_cleanroom_weight(PUBLIC_MIT_V06_SECONDARY_DECODER_CANDIDATES)
+    missing = [p for p in (rect, align, dec, *((sec,) if sec is not None else ())) if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"WaveParse v0.6.0 pure-MIT ({quality}) weights missing: {', '.join(str(p) for p in missing)}. "
+            f"Run `ecg-waveparse setup{' --quality flagship' if quality == 'flagship' else ''}`."
+        )
+    return {
+        "rectifier": rect,
+        "crop_aligner": align,
+        "decoder": dec,
+        "secondary_decoder": sec,
+    }
 
 
 def resolve_cleanroom_weight(subpath_candidates: tuple[str, ...]) -> Path:
@@ -229,6 +297,78 @@ def _unwrap_phase_2d_quality(
     return unwrapped / two_pi, visited
 
 
+def _apply_column_pooled_x_residual(
+    grid_orig: np.ndarray,
+    i0: int,
+    i1: int,
+    pts_ij: np.ndarray,
+    pts_xy: np.ndarray,
+    pred_xy: np.ndarray,
+    *,
+    min_col_pts: int = 8,
+    min_valid_cols: int = 8,
+    max_abs_box_frac: float = 0.65,
+    min_step_box_frac: float = 0.35,
+) -> tuple[np.ndarray, float]:
+    """Recover sharp 1D horizontal roller/ADF pinch-cliff shifts smeared by 2D TPS `smoothing=250`.
+
+    Averages `~35-42` vertically aligned `RectV5` 5-mm grid intersections per column `i` via a
+    MAD-trimmed median residual (`~6.3x` vertex noise suppression vs 2D low-smoothing TPS), while
+    preserving exact 5-mm horizontal step fidelity and enforcing strict diffeomorphic monotonicity.
+    """
+    if grid_orig.ndim != 3 or grid_orig.shape[1] < 2 or len(pts_ij) < min_col_pts * 2:
+        return grid_orig, 0.0
+    base_diffs = np.diff(grid_orig[:, :, 0].astype(np.float64), axis=1)
+    step5_orig = float(np.median(base_diffs))
+    if not math.isfinite(step5_orig) or step5_orig <= 1.0:
+        return grid_orig, 0.0
+
+    rx = pts_xy[:, 0].astype(np.float64) - pred_xy[:, 0].astype(np.float64)
+    cols = np.round(pts_ij[:, 0]).astype(np.int64)
+    cap_px = float(max_abs_box_frac) * step5_orig
+    col_meds: list[tuple[int, float]] = []
+    for ci in np.unique(cols):
+        m = cols == ci
+        if int(m.sum()) < min_col_pts:
+            continue
+        r_c = rx[m]
+        med = float(np.median(r_c))
+        mad = float(np.median(np.abs(r_c - med))) * 1.4826
+        keep = np.abs(r_c - med) <= max(0.6, 2.5 * mad)
+        if int(keep.sum()) < max(4, min_col_pts - 2):
+            keep = np.ones_like(r_c, dtype=bool)
+        a_i = float(np.clip(float(np.median(r_c[keep])), -cap_px, cap_px))
+        col_meds.append((int(ci), a_i))
+
+    if len(col_meds) < min_valid_cols:
+        return grid_orig, 0.0
+
+    ks = np.array([c[0] for c in col_meds], dtype=np.float64)
+    as_ = np.array([c[1] for c in col_meds], dtype=np.float64)
+    ii_cols = np.arange(i0, i1 + 1, dtype=np.float64)
+    if len(ii_cols) != grid_orig.shape[1]:
+        return grid_orig, 0.0
+    a_q = np.interp(ii_cols, ks, as_)
+
+    min_step = min(float(min_step_box_frac) * step5_orig, max(1.0, float(base_diffs.min()) * 0.90))
+    scale = 1.0
+    base_x = grid_orig[:, :, 0].astype(np.float64)
+    for _ in range(9):
+        cand_x = base_x + (scale * a_q)[None, :]
+        if float(np.diff(cand_x, axis=1).min()) >= min_step:
+            break
+        scale *= 0.5
+    else:
+        scale = 0.0
+
+    if scale <= 0.0:
+        return grid_orig, 0.0
+
+    out = grid_orig.copy()
+    out[:, :, 0] = (base_x + (scale * a_q)[None, :]).astype(np.float32)
+    return out, float(np.max(np.abs(scale * a_q)))
+
+
 class CleanRoomGridRectifier:
     """Layout-agnostic 2D paper-grid & orientation TPS rectifier (100% MIT; supports v3 phase and v4 stride-1 intersection mesh!)."""
 
@@ -237,7 +377,9 @@ class CleanRoomGridRectifier:
         weight_path: Path | None = None,
         device: str = "auto",
         infer_hw_v4: tuple[int, int] | None = None,
+        enable_col_pooled_x_residual: bool = False,
     ) -> None:
+        self.enable_col_pooled_x_residual = bool(enable_col_pooled_x_residual)
         self.device = _select_device(device)
         self.weight_path = Path(weight_path) if weight_path is not None else resolve_cleanroom_weight(
             (
@@ -255,8 +397,25 @@ class CleanRoomGridRectifier:
         ckpt = torch.load(str(self.weight_path), map_location="cpu", weights_only=False)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         arch = ckpt.get("arch", "") if isinstance(ckpt, dict) else ""
-        self.is_v4 = (arch == "WaveParseGridRectifierV4") or ("up0.conv1.block.0.weight" in sd)
-        if self.is_v4:
+        self.is_v5 = (arch == "WaveParseGridRectifierV5") or ("aspp32.branches.0.block.0.weight" in sd)
+        self.is_v4 = self.is_v5 or (arch == "WaveParseGridRectifierV4") or ("up0.conv1.block.0.weight" in sd)
+        if self.is_v5:
+            from ecg_pipeline.cleanroom.grid_rectifier_v5 import WaveParseGridRectifierV5
+
+            cfg = dict(ckpt.get("config", {})) if isinstance(ckpt, dict) else {}
+            fc = cfg.pop("fine_ch", (24, 48))
+            bb = str(cfg.pop("backbone", "convnext_small"))
+            self.model = WaveParseGridRectifierV5(
+                bb,
+                pretrained=False,
+                ctx_dim=int(cfg.get("ctx_dim", 384)),
+                axial_layers=int(cfg.get("axial_layers", 2)),
+                fine_ch=(int(fc[0]), int(fc[1])),
+            )
+            self.img_h = int(infer_hw_v4[0]) if infer_hw_v4 is not None else 1152
+            self.img_w = int(infer_hw_v4[1]) if infer_hw_v4 is not None else 1440
+            self.img_size = max(self.img_h, self.img_w)
+        elif self.is_v4:
             self.model: torch.nn.Module = WaveParseGridRectifierV4(pretrained=False)
             # Default 1152x1440 inference (~0.23 s on MPS, 25+ px per 5-mm box!) beats Hengck Stage-1!
             self.img_h = int(infer_hw_v4[0]) if infer_hw_v4 is not None else 1152
@@ -435,19 +594,18 @@ class CleanRoomGridRectifier:
                 )
 
             # 2-pass robust integer-lattice TPS in EXACT 5-mm box coordinates (beats Hengck Stage-1!)
-            rbf_rough = RBFInterpolator(pts_ij, pts_xy, kernel="thin_plate_spline", smoothing=50.0)
-            err = np.linalg.norm(rbf_rough(pts_ij) - pts_xy, axis=-1)
+            pts_ij_raw = pts_ij
+            pts_xy_raw = pts_xy
+            rbf_rough = RBFInterpolator(pts_ij_raw, pts_xy_raw, kernel="thin_plate_spline", smoothing=50.0)
+            err = np.linalg.norm(rbf_rough(pts_ij_raw) - pts_xy_raw, axis=-1)
             med_err = float(np.median(err))
             thresh = max(3.0, 4.0 * max(med_err, 0.35))
             inliers = err <= thresh
             if int(inliers.sum()) >= 32:
-                pts_ij = pts_ij[inliers]
-                pts_xy = pts_xy[inliers]
-            n_meshed = len(pts_ij)
-            rbf = RBFInterpolator(pts_ij, pts_xy, kernel="thin_plate_spline", smoothing=250.0)
-            jj_l, ii_l = np.meshgrid(np.arange(j0, j1 + 1, dtype=np.float64), np.arange(i0, i1 + 1, dtype=np.float64), indexing="ij")
-            grid_orig = rbf(np.stack([ii_l.ravel(), jj_l.ravel()], axis=-1)).reshape(j1 - j0 + 1, i1 - i0 + 1, 2).astype(np.float32)
-            # Measure physical 3D sheet non-planarity (95th-pct homography residual in mm) for curvature-adaptive alignment!
+                pts_ij = pts_ij_raw[inliers]
+                pts_xy = pts_xy_raw[inliers]
+
+            # Measure physical 3D sheet non-planarity (95th-pct homography residual in mm)
             pts_rect = np.stack([(pts_ij[:, 0] - i0) * step_out_px, (pts_ij[:, 1] - j0) * step_out_px], axis=-1)
             Hm_np, _ = cv2.findHomography(pts_rect, pts_xy, cv2.RANSAC, 5.0)
             nonplanar_p95_mm = 0.0
@@ -461,8 +619,70 @@ class CleanRoomGridRectifier:
                     nonplanar_p95_mm = float(np.percentile(np.hypot(pts_rect[:, 0] - px_np, pts_rect[:, 1] - py_np) / float(target_px_per_mm), 95))
                 except np.linalg.LinAlgError:
                     nonplanar_p95_mm = 0.0
-            warp_mode = "v4_inter_lattice_grid_sample"
+
+            # Cycle 22D: Crumple-adaptive neighbor-verified TPS (strictly gated on nonplanar_p95_mm >= 4.5 mm
+            # so gentle curved phones and flatbeds stay 100% bit-exact at smoothing=250.0!).
+            if nonplanar_p95_mm >= 4.5 and len(pts_ij_raw) >= 80:
+                lut_raw = {
+                    (int(pts_ij_raw[k, 0]), int(pts_ij_raw[k, 1])): pts_xy_raw[k]
+                    for k in range(len(pts_ij_raw))
+                }
+                edge_steps = [
+                    float(np.linalg.norm(lut_raw[(gi + di, gj + dj)] - p_xy))
+                    for (gi, gj), p_xy in lut_raw.items()
+                    for di, dj in ((1, 0), (0, 1))
+                    if (gi + di, gj + dj) in lut_raw
+                ]
+                step5_orig = float(np.median(edge_steps)) if edge_steps else float(step_out_px)
+                keep_mask = np.zeros(len(pts_ij_raw), dtype=bool)
+                for k in range(len(pts_ij_raw)):
+                    if bool(inliers[k]):
+                        keep_mask[k] = True
+                        continue
+                    gi, gj = int(pts_ij_raw[k, 0]), int(pts_ij_raw[k, 1])
+                    p_xy = pts_xy_raw[k]
+                    nb_d = [
+                        float(np.linalg.norm(lut_raw[(gi + di, gj + dj)] - p_xy))
+                        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                        if (gi + di, gj + dj) in lut_raw
+                    ]
+                    if len(nb_d) >= 2 and all(0.45 * step5_orig <= d <= 1.65 * step5_orig for d in nb_d):
+                        keep_mask[k] = True
+                if int(keep_mask.sum()) >= 60:
+                    pts_c_ij = pts_ij_raw[keep_mask]
+                    pts_c_xy = pts_xy_raw[keep_mask]
+                    # Reject any isolated single-node spike using tight local TPS before final fit
+                    rbf_loc = RBFInterpolator(pts_c_ij, pts_c_xy, kernel="thin_plate_spline", smoothing=2.0)
+                    err_loc = np.linalg.norm(rbf_loc(pts_c_ij) - pts_c_xy, axis=-1)
+                    med_loc = float(np.median(err_loc))
+                    in_loc = err_loc <= max(2.5, 6.0 * max(med_loc, 0.25))
+                    if int(in_loc.sum()) >= 48:
+                        pts_ij = pts_c_ij[in_loc]
+                        pts_xy = pts_c_xy[in_loc]
+                n_meshed = len(pts_ij)
+                rbf = RBFInterpolator(pts_ij, pts_xy, kernel="thin_plate_spline", smoothing=5.0)
+                warp_mode = "v4_inter_lattice_crumple_tps"
+                col_x_max_px = 0.0
+            else:
+                n_meshed = len(pts_ij)
+                rbf = RBFInterpolator(pts_ij, pts_xy, kernel="thin_plate_spline", smoothing=250.0)
+                warp_mode = "v4_inter_lattice_grid_sample"
+                col_x_max_px = 0.0
+
+            jj_l, ii_l = np.meshgrid(np.arange(j0, j1 + 1, dtype=np.float64), np.arange(i0, i1 + 1, dtype=np.float64), indexing="ij")
+            grid_orig = rbf(np.stack([ii_l.ravel(), jj_l.ravel()], axis=-1)).reshape(j1 - j0 + 1, i1 - i0 + 1, 2).astype(np.float32)
+            if (
+                self.is_v5
+                and self.enable_col_pooled_x_residual
+                and warp_mode == "v4_inter_lattice_grid_sample"
+            ):
+                grid_orig, col_x_max_px = _apply_column_pooled_x_residual(
+                    grid_orig, i0, i1, pts_ij, pts_xy, rbf(pts_ij),
+                )
+                if col_x_max_px > 0.0:
+                    warp_mode = "v5_inter_lattice_col_pooled_x"
         else:
+            col_x_max_px = 0.0
             # Clean fallback for gridless ECG paper: Box-unit continuous-phase TPS -> regular integer lattice
             gx_vals, gy_vals = gx_d[both_d], gy_d[both_d]
             i0 = int(math.floor(float(np.percentile(gx_vals, 0.5))))
@@ -552,6 +772,7 @@ class CleanRoomGridRectifier:
                 "gridBoxesWH": [round(out_w_boxes, 2), round(out_h_boxes, 2)],
                 "rectShapeHW": [out_h, out_w],
                 "nonplanarP95Mm": round(nonplanar_p95_mm, 3),
+                "colPooledXResidMaxPx": round(float(col_x_max_px), 3),
             },
         )
 
@@ -1096,7 +1317,8 @@ class CleanRoomLeadDecoder:
         ckpt = torch.load(str(self.weight_path), map_location="cpu", weights_only=False)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         arch = ckpt.get("arch", "") if isinstance(ckpt, dict) else ""
-        self.is_gridformer_v6 = (arch == "WaveParseGridFormerV6") or ("s4_shift.p1_col_out.3.weight" in sd)
+        self.is_gridformer_v7 = arch == "WaveParseGridFormerV7"
+        self.is_gridformer_v6 = self.is_gridformer_v7 or (arch == "WaveParseGridFormerV6") or ("s4_shift.p1_col_out.3.weight" in sd)
         self.is_page_gridformer_v1 = (not self.is_gridformer_v6) and ((arch == "WaveParsePageGridFormerV1") or ("aux_hm4_head.1.weight" in sd))
         self.is_gridformer_v3 = self.is_gridformer_v6 or ((not self.is_page_gridformer_v1) and ((arch == "WaveParseGridFormerV3") or ("grid_tokenizer.fuse.0.block.0.weight" in sd)))
         self.is_convnext = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and ((arch == "WaveParseLeadDecoderConvNeXt") or (("stage32.0.0.weight" in sd) and ("stn.flow_head.weight" not in sd) and ("align_s2.pred_x.0.weight" not in sd)))
@@ -1106,7 +1328,45 @@ class CleanRoomLeadDecoder:
         self.has_refine_1d = bool((self.is_v2 or self.is_v3 or self.is_convnext or self.is_gridformer_v3 or self.is_page_gridformer_v1) and ("refine_1d_out.weight" in sd))
         self.is_grid_ref_v8 = False
         self.use_v7b_prealign = False
-        if self.is_gridformer_v6:
+        if self.is_gridformer_v7:
+            from ecg_pipeline.cleanroom.gridformer_v7 import WaveParseGridFormerV7
+
+            cfg_v7 = dict(ckpt.get("config", {})) if isinstance(ckpt, dict) else {}
+            self.in_chans = int(cfg_v7.get("in_chans", 8))
+            self.is_grid_locked = False
+            self.is_grid_ref_v8 = True
+            self.use_v7b_prealign = bool(ckpt.get("useV7bPrealign", False)) if isinstance(ckpt, dict) else False
+            self.crop_h = int(ckpt.get("cropH", GRIDFORMER_V6_CROP_H)) if isinstance(ckpt, dict) else GRIDFORMER_V6_CROP_H
+            self.crop_w = int(ckpt.get("cropW", GRIDFORMER_V6_CROP_W)) if isinstance(ckpt, dict) else GRIDFORMER_V6_CROP_W
+            self.active_w = int(ckpt.get("activeW", GRIDFORMER_V6_ACTIVE_W)) if isinstance(ckpt, dict) else GRIDFORMER_V6_ACTIVE_W
+            self.pad_x = (self.crop_w - self.active_w) // 2
+            self.span_x_mm = float(cfg_v7.get("span_x_mm", GRIDFORMER_V6_SPAN_X_MM))
+            self.span_y_mm = float(cfg_v7.get("span_y_mm", GRIDFORMER_V6_SPAN_Y_MM))
+            self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
+            fc_v7 = cfg_v7.get("fine_ch", (24, 32))
+            self.has_refine_1d = bool(cfg_v7.get("use_refine_1d", self.has_refine_1d))
+            self.model = WaveParseGridFormerV7(
+                pretrained=False,
+                in_chans=self.in_chans,
+                backbone=str(cfg_v7.get("backbone", "convnext_base")),
+                tf_depth=str(cfg_v7.get("tf_depth", "deep")),
+                fine_ch=(int(fc_v7[0]), int(fc_v7[1])),
+                s1_dim=int(cfg_v7.get("s1_dim", 32)),
+                use_refine_1d=self.has_refine_1d,
+                span_x_mm=self.span_x_mm,
+                span_y_mm=self.span_y_mm,
+                max_coarse_dx_mm=float(cfg_v7.get("max_coarse_dx_mm", 1.65)),
+                max_fine_dx_mm=float(cfg_v7.get("max_fine_dx_mm", 0.55)),
+                max_dx_mm=float(cfg_v7.get("max_dx_mm", 1.95)),
+                max_coarse_dy_mm=float(cfg_v7.get("max_coarse_dy_mm", 1.00)),
+                max_fine_dy_mm=float(cfg_v7.get("max_fine_dy_mm", 0.30)),
+                max_dy_mm=float(cfg_v7.get("max_dy_mm", 1.20)),
+                rx_div_fine=int(cfg_v7.get("rx_div_fine", 12)),
+            )
+            self.use_flip_tta = True if use_flip_tta is None else bool(use_flip_tta)
+            if self.device.type == "mps":
+                self.batch_size = min(self.batch_size, 1)
+        elif self.is_gridformer_v6:
             self.in_chans = int(ckpt.get("inChans", 8)) if isinstance(ckpt, dict) else 8
             self.is_grid_locked = False
             self.is_grid_ref_v8 = True
@@ -1851,17 +2111,75 @@ class CleanRoomCropPhaseAligner:
         ckpt = torch.load(str(self.weight_path), map_location="cpu", weights_only=False)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else (ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt)
         arch = str(ckpt.get("arch", "")) if isinstance(ckpt, dict) else ""
-        self.is_dual_costvol_v8 = (arch == "WaveParseDualCostVolAlignerV8") or ("proj_quad_x.block.0.weight" in sd)
-        self.is_dual_costvol_v7c = (not self.is_dual_costvol_v8) and ((arch == "WaveParseDualCostVolAlignerV7c") or ("dy_col_proj.0.weight" in sd))
-        self.is_dual_costvol_v7b = (not self.is_dual_costvol_v8) and (not self.is_dual_costvol_v7c) and ((arch == "WaveParseDualCostVolAlignerV7b") or ("col_proj.0.weight" in sd))
-        self.is_dual_costvol_v7 = self.is_dual_costvol_v8 or self.is_dual_costvol_v7c or self.is_dual_costvol_v7b or (arch == "WaveParseDualCostVolAlignerV7") or ("proj_div.block.0.weight" in sd)
+        self.is_grid_aligner_v10 = (arch in ("waveparse_grid_aligner_v10", "WaveParseGridAlignerV10")) or ("p2_vtf_gate" in sd)
+        self.is_grid_aligner_v9 = (not self.is_grid_aligner_v10) and ((arch == "WaveParseGridAlignerV9") or ("p2_head_xf.weight" in sd))
+        self.is_dual_costvol_v8 = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and ((arch == "WaveParseDualCostVolAlignerV8") or ("proj_quad_x.block.0.weight" in sd))
+        self.is_dual_costvol_v7c = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and (not self.is_dual_costvol_v8) and ((arch == "WaveParseDualCostVolAlignerV7c") or ("dy_col_proj.0.weight" in sd))
+        self.is_dual_costvol_v7b = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and (not self.is_dual_costvol_v8) and (not self.is_dual_costvol_v7c) and ((arch == "WaveParseDualCostVolAlignerV7b") or ("col_proj.0.weight" in sd))
+        self.is_dual_costvol_v7 = self.is_grid_aligner_v10 or self.is_grid_aligner_v9 or self.is_dual_costvol_v8 or self.is_dual_costvol_v7c or self.is_dual_costvol_v7b or (arch == "WaveParseDualCostVolAlignerV7") or ("proj_div.block.0.weight" in sd)
         self.is_costvol_v3 = (not self.is_dual_costvol_v7) and ((arch == "WaveParseCostVolumeGridAlignerV3") or ("proj_ncc_v1.block.0.weight" in sd))
         self.is_costvol = (not self.is_dual_costvol_v7) and (self.is_costvol_v3 or (arch == "WaveParseCostVolumeGridAligner") or ("proj_ncc_x2.block.0.weight" in sd))
-        # V7b & V8 default to pure-dx (apply_dy=False); V7c uses structurally ink-masked low-order dy (apply_dy=True)
-        self.apply_dy = (False if (self.is_dual_costvol_v7b or self.is_dual_costvol_v8) else True) if apply_dy is None else bool(apply_dy)
-        self.flow_h = FLOW_V8_H if self.is_dual_costvol_v8 else (FLOW_V7C_H if self.is_dual_costvol_v7c else FLOW_V7_H)
-        self.flow_w = FLOW_V8_W if self.is_dual_costvol_v8 else (FLOW_V7C_W if self.is_dual_costvol_v7c else FLOW_V7_W)
-        if self.is_dual_costvol_v8:
+        # V7b, V8, V9 & V10 default to pure-dx (apply_dy=False); override with aligner_apply_dy=True to also apply dy
+        self.apply_dy = (False if (self.is_grid_aligner_v10 or self.is_grid_aligner_v9 or self.is_dual_costvol_v7b or self.is_dual_costvol_v8) else True) if apply_dy is None else bool(apply_dy)
+        self.flow_h = FLOW_V10_H if self.is_grid_aligner_v10 else (FLOW_V9_H if self.is_grid_aligner_v9 else (FLOW_V8_H if self.is_dual_costvol_v8 else (FLOW_V7C_H if self.is_dual_costvol_v7c else FLOW_V7_H)))
+        self.flow_w = FLOW_V10_W if self.is_grid_aligner_v10 else (FLOW_V9_W if self.is_grid_aligner_v9 else (FLOW_V8_W if self.is_dual_costvol_v8 else (FLOW_V7C_W if self.is_dual_costvol_v7c else FLOW_V7_W)))
+        if self.is_grid_aligner_v10:
+            self.aligner_arch = "WaveParseGridAlignerV10"
+            self.out_chans = 2
+            self.has_vernier = True
+            self.crop_h = int(ckpt.get("cropH", ALIGN_V10_H)) if isinstance(ckpt, dict) else ALIGN_V10_H
+            self.crop_w = int(ckpt.get("cropW", ALIGN_V10_W)) if isinstance(ckpt, dict) else ALIGN_V10_W
+            self.flow_h = max(8, self.crop_h // 8)
+            self.flow_w = max(32, self.crop_w // 4)
+            self.span_x_mm_model = float(ckpt.get("spanXmm", ALIGN_V10_SPAN_X_MM)) if isinstance(ckpt, dict) else ALIGN_V10_SPAN_X_MM
+            self.span_y_mm_model = float(ckpt.get("spanYmm", ALIGN_V10_SPAN_Y_MM)) if isinstance(ckpt, dict) else ALIGN_V10_SPAN_Y_MM
+            self.batch_size = 1
+            self.model: torch.nn.Module = WaveParseGridAlignerV10(
+                span_x_mm=self.span_x_mm_model,
+                span_y_mm=self.span_y_mm_model,
+                rx_c=int(ckpt.get("rx_c", 10)) if isinstance(ckpt, dict) else 10,
+                rx_m=int(ckpt.get("rx_m", 9)) if isinstance(ckpt, dict) else 9,
+                rx_v1=int(ckpt.get("rx_v1", 6)) if isinstance(ckpt, dict) else 6,
+                ry_c=int(ckpt.get("ry_c", 6)) if isinstance(ckpt, dict) else 6,
+                rx_f=int(ckpt.get("rx_f", 10)) if isinstance(ckpt, dict) else 10,
+                rx_div_f=int(ckpt.get("rx_div_f", 10)) if isinstance(ckpt, dict) else 10,
+                max_coarse_dx_mm=float(ckpt.get("maxCoarseDxMm", 2.05)) if isinstance(ckpt, dict) else 2.05,
+                max_fine_dx_mm=float(ckpt.get("maxFineDxMm", 0.55)) if isinstance(ckpt, dict) else 0.55,
+                max_dx_mm=float(ckpt.get("maxDxMm", 2.40)) if isinstance(ckpt, dict) else 2.40,
+                max_coarse_dy_mm=float(ckpt.get("maxCoarseDyMm", 1.35)) if isinstance(ckpt, dict) else 1.35,
+                max_fine_dy_mm=float(ckpt.get("maxFineDyMm", 0.30)) if isinstance(ckpt, dict) else 0.30,
+                max_dy_mm=float(ckpt.get("maxDyMm", 1.55)) if isinstance(ckpt, dict) else 1.55,
+                p1_res_2d_amp_mm=float(ckpt.get("p1Res2dAmpMm", 0.50)) if isinstance(ckpt, dict) else 0.50,
+                p2_res_2d_amp_mm=float(ckpt.get("p2Res2dAmpMm", 0.50)) if isinstance(ckpt, dict) else 0.50,
+            )
+        elif self.is_grid_aligner_v9:
+            self.aligner_arch = "WaveParseGridAlignerV9"
+            self.out_chans = 2
+            self.has_vernier = True
+            self.crop_h = int(ckpt.get("cropH", ALIGN_V9_H)) if isinstance(ckpt, dict) else ALIGN_V9_H
+            self.crop_w = int(ckpt.get("cropW", ALIGN_V9_W)) if isinstance(ckpt, dict) else ALIGN_V9_W
+            self.flow_h = max(8, self.crop_h // 8)
+            self.flow_w = max(32, self.crop_w // 4)
+            self.span_x_mm_model = float(ckpt.get("spanXmm", ALIGN_V9_SPAN_X_MM)) if isinstance(ckpt, dict) else ALIGN_V9_SPAN_X_MM
+            self.span_y_mm_model = float(ckpt.get("spanYmm", ALIGN_V9_SPAN_Y_MM)) if isinstance(ckpt, dict) else ALIGN_V9_SPAN_Y_MM
+            self.batch_size = 1 if self.device.type == "mps" else min(self.batch_size, 4)
+            self.model: torch.nn.Module = WaveParseGridAlignerV9(
+                span_x_mm=self.span_x_mm_model,
+                span_y_mm=self.span_y_mm_model,
+                rx_c=int(ckpt.get("rx_c", 10)) if isinstance(ckpt, dict) else 10,
+                rx_m=int(ckpt.get("rx_m", 9)) if isinstance(ckpt, dict) else 9,
+                rx_v1=int(ckpt.get("rx_v1", 6)) if isinstance(ckpt, dict) else 6,
+                ry_c=int(ckpt.get("ry_c", 6)) if isinstance(ckpt, dict) else 6,
+                rx_f=int(ckpt.get("rx_f", 10)) if isinstance(ckpt, dict) else 10,
+                rx_div_f=int(ckpt.get("rx_div_f", 10)) if isinstance(ckpt, dict) else 10,
+                max_coarse_dx_mm=float(ckpt.get("maxCoarseDxMm", 1.95)) if isinstance(ckpt, dict) else 1.95,
+                max_fine_dx_mm=float(ckpt.get("maxFineDxMm", 0.52)) if isinstance(ckpt, dict) else 0.52,
+                max_dx_mm=float(ckpt.get("maxDxMm", 2.25)) if isinstance(ckpt, dict) else 2.25,
+                max_coarse_dy_mm=float(ckpt.get("maxCoarseDyMm", 1.35)) if isinstance(ckpt, dict) else 1.35,
+                max_fine_dy_mm=float(ckpt.get("maxFineDyMm", 0.30)) if isinstance(ckpt, dict) else 0.30,
+                max_dy_mm=float(ckpt.get("maxDyMm", 1.55)) if isinstance(ckpt, dict) else 1.55,
+            )
+        elif self.is_dual_costvol_v8:
             self.aligner_arch = "WaveParseDualCostVolAlignerV8"
             self.out_chans = 2
             self.has_vernier = True
@@ -2092,6 +2410,8 @@ class CleanRoomCropPhaseAligner:
         div_flags: list[tuple[float, float]] | None = None,
         use_flip_tta: bool = True,
         stitch_page: bool = True,
+        post_bilat_dx_mm: float = 0.0,
+        post_bilat_range_mm: float = 0.08,
     ) -> list[tuple[np.ndarray, np.ndarray, float]]:
         """Exact `remap_sx1` inference path for `WaveParseDualCostVolAlignerV7b` (pure-dx default, flip TTA, page stitching)."""
         self.model.eval()
@@ -2111,7 +2431,14 @@ class CleanRoomCropPhaseAligner:
             else:
                 ph_x, ph_y, has_g = 0.0, 0.0, 0.0
             h_ld, h_rd = flags[i]
-            if self.is_dual_costvol_v8:
+            if self.is_grid_aligner_v9:
+                inps.append(
+                    build_aligner_v9_input(
+                        c, ph_x, ph_y, has_g, h_ld, h_rd,
+                        H=H, W=W, span_x_mm=span_x_mm, span_y_mm=span_y_mm,
+                    )
+                )
+            elif self.is_dual_costvol_v8:
                 inps.append(
                     build_aligner_v8_input(
                         c, ph_x, ph_y, has_g, h_ld, h_rd,
@@ -2210,6 +2537,17 @@ class CleanRoomCropPhaseAligner:
                     page_dx = acc_dx / ws
                     page_dy = (acc_dy / ws) if self.apply_dy else np.zeros_like(page_dx)
 
+                if post_bilat_dx_mm > 0.0 and post_bilat_range_mm > 0.0:
+                    # Edge-preserving post-stitch horizontal bilateral filter: damps +/-0.07 mm 180-DPI rounding
+                    # jitter across bleached-minor-dot boxes without smearing sharp vertical paper-crease jumps.
+                    ones_w = np.ones_like(page_dx, dtype=np.float32)
+                    page_dx = _bilateral_1d_x_weighted(
+                        page_dx,
+                        ones_w,
+                        sig_x_px=float(post_bilat_dx_mm) * page_res,
+                        sig_v_mm=float(post_bilat_range_mm),
+                    )
+
                 results: list[tuple[np.ndarray, np.ndarray, float]] = []
                 for (_, _, gp_s), xl, yt in zip(raw_fields, crop_xlefts_mm, crop_ytops_mm):
                     if gp_s < 0.45:
@@ -2223,7 +2561,198 @@ class CleanRoomCropPhaseAligner:
                     dy_c = cv2.remap(page_dy, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) if self.apply_dy else np.zeros((Ha, Wa), dtype=np.float32)
                     results.append((dx_c.astype(np.float32), dy_c.astype(np.float32), gp_s))
                 return results
+        if post_bilat_dx_mm > 0.0 and post_bilat_range_mm > 0.0:
+            filtered: list[tuple[np.ndarray, np.ndarray, float]] = []
+            for dx_c, dy_c, gp_s in raw_fields:
+                if gp_s >= 0.45:
+                    col_res = float(dx_c.shape[1]) / float(span_x_mm)
+                    dx_c = _bilateral_1d_x_weighted(
+                        dx_c.astype(np.float32),
+                        np.ones_like(dx_c, dtype=np.float32),
+                        sig_x_px=float(post_bilat_dx_mm) * col_res,
+                        sig_v_mm=float(post_bilat_range_mm),
+                    )
+                filtered.append((dx_c, dy_c, gp_s))
+            return filtered
         return raw_fields
+
+    @torch.no_grad()
+    def predict_fullpage_for_crops(
+        self,
+        *,
+        rgb: np.ndarray,
+        work_rgb: np.ndarray,
+        rect_res: CleanRoomRectificationResult | None,
+        det: UniversalLayoutDetection,
+        use_direct_orig: bool,
+        crop_xlefts_mm: list[float],
+        crop_ytops_mm: list[float],
+        crop_span_x_mm: float = ALIGN_V9_SPAN_X_MM,
+        crop_span_y_mm: float = ALIGN_V9_SPAN_Y_MM,
+        global_phase_mm: tuple[float, float] | None = None,
+        time_origin_offset_mm: float = 0.0,
+        use_flip_tta: bool = True,
+        post_bilat_dx_mm: float = 0.0,
+        post_bilat_range_mm: float = 0.08,
+    ) -> list[tuple[np.ndarray, np.ndarray, float]]:
+        """Full-page multi-row joint `WaveParseGridAlignerV10` inference (`512 x 5200` over `160 x 260 mm`),
+        slicing exact `(64, 400)` per-crop displacement fields for `_decode_and_assemble_for_decoder`."""
+        self.model.eval()
+        n = len(crop_xlefts_mm)
+        if n == 0:
+            return []
+        H, W = self.crop_h, self.crop_w
+        span_x = float(self.span_x_mm_model)
+        span_y = float(self.span_y_mm_model)
+        px_x = float(det.px_per_mm_x)
+        px_y = float(det.px_per_mm_y)
+
+        # 1. Collect interior vertical divider markers (x_div_mm, y_base_mm) from detected non-rhythm panels
+        main_panels = [p for p in det.panels if not p.is_rhythm]
+        n_cols_max = max((p.col_idx for p in main_panels), default=0) + 1
+        div_raw: list[tuple[float, float]] = []
+        for p in main_panels:
+            yb_mm = float(p.y_baseline_px) / px_y
+            if p.col_idx > 0:
+                div_raw.append((float(p.x_start_px) / px_x + float(time_origin_offset_mm), yb_mm))
+            if p.col_idx < (n_cols_max - 1):
+                div_raw.append((float(p.x_end_px) / px_x + float(time_origin_offset_mm), yb_mm))
+        # Deduplicate shared column boundaries within 1.5 mm X and 2.5 mm Y
+        div_markers_page: list[tuple[float, float]] = []
+        for xm, ym in div_raw:
+            if not any(abs(xm - ox) < 1.5 and abs(ym - oy) < 2.5 for ox, oy in div_markers_page):
+                div_markers_page.append((xm, ym))
+
+        # 2. Compute active ECG bounding box in mm and cover with 1 (or 2 overlapping) full-page bands
+        xs_all_min = min(float(p.x_start_px) / px_x for p in det.panels) + float(time_origin_offset_mm)
+        xs_all_max = max(float(p.x_end_px) / px_x for p in det.panels) + float(time_origin_offset_mm)
+        ys_all_min = min(float(p.y_baseline_px) / px_y for p in det.panels) - 18.0
+        ys_all_max = max(float(p.y_baseline_px) / px_y for p in det.panels) + 18.0
+
+        if (xs_all_max - xs_all_min) <= (span_x - 4.0):
+            x_bands = [0.5 * (xs_all_min + xs_all_max) - 0.5 * span_x]
+        else:
+            x_bands = [xs_all_min - 4.0, xs_all_max + 4.0 - span_x]
+
+        if (ys_all_max - ys_all_min) <= (span_y - 4.0):
+            y_bands = [0.5 * (ys_all_min + ys_all_max) - 0.5 * span_y]
+        else:
+            n_yb = max(2, int(math.ceil((ys_all_max - ys_all_min - 20.0) / max(40.0, span_y - 30.0))))
+            y_bands = list(np.linspace(ys_all_min - 4.0, ys_all_max + 4.0 - span_y, n_yb))
+
+        # 3. Run full-page 2x-flip-TTA per band and blend seamlessly onto a 5 px/mm page flow canvas
+        page_res = 5.0  # 0.20 mm/px matches native V10 flow_w = 1300 over 260 mm!
+        x_min_p = min(min(crop_xlefts_mm), min(x_bands)) - 2.0
+        x_max_p = max(max(crop_xlefts_mm) + crop_span_x_mm, max(x_bands) + span_x) + 2.0
+        y_min_p = min(min(crop_ytops_mm), min(y_bands)) - 2.0
+        y_max_p = max(max(crop_ytops_mm) + crop_span_y_mm, max(y_bands) + span_y) + 2.0
+        Wp = int(math.ceil((x_max_p - x_min_p) * page_res))
+        Hp = int(math.ceil((y_max_p - y_min_p) * page_res))
+        acc_w = np.zeros((Hp, Wp), dtype=np.float32)
+        acc_dx = np.zeros((Hp, Wp), dtype=np.float32)
+        acc_dy = np.zeros((Hp, Wp), dtype=np.float32)
+        max_eff_p = 0.0
+
+        use_orig_remap = bool(
+            use_direct_orig
+            and rect_res is not None
+            and rect_res.rect_to_orig_x is not None
+            and rect_res.rect_to_orig_y is not None
+        )
+        has_g = 1.0 if global_phase_mm is not None else 0.0
+
+        for y0_b in y_bands:
+            for x0_b in x_bands:
+                xs_b = (x0_b + (np.arange(W, dtype=np.float64) + 0.5) * (span_x / float(W))) * px_x
+                ys_b = (y0_b + (np.arange(H, dtype=np.float64) + 0.5) * (span_y / float(H))) * px_y
+                mx_b = np.broadcast_to(xs_b[None, :], (H, W)).astype(np.float32)
+                my_b = np.broadcast_to(ys_b[:, None], (H, W)).astype(np.float32)
+                if use_orig_remap:
+                    omx = cv2.remap(rect_res.rect_to_orig_x, mx_b, my_b, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+                    omy = cv2.remap(rect_res.rect_to_orig_y, mx_b, my_b, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+                    band_rgb = cv2.remap(rgb, omx, omy, interpolation=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+                else:
+                    band_rgb = cv2.remap(work_rgb, mx_b, my_b, interpolation=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+
+                ph_x = float((global_phase_mm[0] - x0_b) % 5.0) if global_phase_mm is not None else 0.0
+                ph_y = float((global_phase_mm[1] - y0_b) % 5.0) if global_phase_mm is not None else 0.0
+                rel_divs = [(xm - x0_b, ym - y0_b) for xm, ym in div_markers_page]
+                inp = build_aligner_v10_input(
+                    band_rgb, ph_x, ph_y, has_g, rel_divs,
+                    H=H, W=W, span_x_mm=span_x, span_y_mm=span_y,
+                )
+                xb = torch.from_numpy(inp[None]).to(self.device)
+                with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type in ("mps", "cuda"))):
+                    out = self.model(xb, span_x_mm=span_x, span_y_mm=span_y)
+                    fl = out["flow_mm"].float()
+                    gp = torch.sigmoid(out["has_grid_logit"].float())
+                    if use_flip_tta:
+                        xb_f = torch.flip(xb, dims=[-1])
+                        out_f = self.model(xb_f, span_x_mm=span_x, span_y_mm=span_y)
+                        fl_f = torch.flip(out_f["flow_mm"].float(), dims=[-1])
+                        fl_f = torch.stack([-fl_f[:, 0], fl_f[:, 1]], dim=1)
+                        fl = 0.5 * (fl + fl_f)
+                        gp = 0.5 * (gp + torch.sigmoid(out_f["has_grid_logit"].float()))
+                fl_np = fl[0].cpu().numpy()
+                dx_b = fl_np[0].astype(np.float32)
+                dy_b = fl_np[1].astype(np.float32) if self.apply_dy else np.zeros_like(dx_b)
+                g_prob = float(gp[0].item())
+                eff_p = max(g_prob, 0.85 if len(rel_divs) > 0 else 0.0)
+                if global_phase_mm is None and len(rel_divs) == 0:
+                    eff_p = 0.0
+                max_eff_p = max(max_eff_p, eff_p)
+                if eff_p < 0.45:
+                    continue
+
+                fh_b, fw_b = dx_b.shape
+                x_loc = (np.arange(fw_b, dtype=np.float32) + 0.5) * (span_x / float(fw_b))
+                y_loc = (np.arange(fh_b, dtype=np.float32) + 0.5) * (span_y / float(fh_b))
+                tx = np.minimum(x_loc, span_x - x_loc)
+                ty = np.minimum(y_loc, span_y - y_loc)
+                w_tap = (np.clip(tx / 4.0, 0.15, 1.0)[None, :] * np.clip(ty / 6.0, 0.15, 1.0)[:, None]).astype(np.float32)
+
+                dx0 = max(0, int(math.floor((x0_b - x_min_p) * page_res)))
+                dy0 = max(0, int(math.floor((y0_b - y_min_p) * page_res)))
+                ix1 = min(Wp, int(math.ceil((x0_b + span_x - x_min_p) * page_res)))
+                iy1 = min(Hp, int(math.ceil((y0_b + span_y - y_min_p) * page_res)))
+                if ix1 > dx0 and iy1 > dy0:
+                    x_dst = (x_min_p + (np.arange(dx0, ix1, dtype=np.float32) + 0.5) / page_res) - float(x0_b)
+                    y_dst = (y_min_p + (np.arange(dy0, iy1, dtype=np.float32) + 0.5) / page_res) - float(y0_b)
+                    in_box = (((y_dst >= 0.0) & (y_dst <= span_y))[:, None] & ((x_dst >= 0.0) & (x_dst <= span_x))[None, :]).astype(np.float32)
+                    u_s = x_dst * (float(fw_b) / span_x) - 0.5
+                    v_s = y_dst * (float(fh_b) / span_y) - 0.5
+                    mx_s = np.broadcast_to(u_s[None, :], (len(v_s), len(u_s))).astype(np.float32)
+                    my_s = np.broadcast_to(v_s[:, None], (len(v_s), len(u_s))).astype(np.float32)
+                    acc_w[dy0:iy1, dx0:ix1] += cv2.remap(w_tap, mx_s, my_s, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * in_box
+                    acc_dx[dy0:iy1, dx0:ix1] += cv2.remap(dx_b * w_tap, mx_s, my_s, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * in_box
+                    acc_dy[dy0:iy1, dx0:ix1] += cv2.remap(dy_b * w_tap, mx_s, my_s, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * in_box
+
+        out_h, out_w = FLOW_V9_H, FLOW_V9_W  # (64, 400) exact downstream crop flow grid
+        if max_eff_p < 0.45 or float(acc_w.max()) < 1e-4:
+            return [(np.zeros((out_h, out_w), dtype=np.float32), np.zeros((out_h, out_w), dtype=np.float32), max_eff_p) for _ in range(n)]
+
+        page_dx = acc_dx / np.maximum(acc_w, 1e-5)
+        page_dy = (acc_dy / np.maximum(acc_w, 1e-5)) if self.apply_dy else np.zeros_like(page_dx)
+        if post_bilat_dx_mm > 0.0 and post_bilat_range_mm > 0.0:
+            page_dx = _bilateral_1d_x_weighted(
+                page_dx,
+                np.ones_like(page_dx, dtype=np.float32),
+                sig_x_px=float(post_bilat_dx_mm) * page_res,
+                sig_v_mm=float(post_bilat_range_mm),
+            )
+
+        x_c_loc = (np.arange(out_w, dtype=np.float32) + 0.5) * (float(crop_span_x_mm) / float(out_w))
+        y_c_loc = (np.arange(out_h, dtype=np.float32) + 0.5) * (float(crop_span_y_mm) / float(out_h))
+        results: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for xl, yt in zip(crop_xlefts_mm, crop_ytops_mm):
+            xs_p = ((float(xl) - x_min_p) + x_c_loc) * page_res - 0.5
+            ys_p = ((float(yt) - y_min_p) + y_c_loc) * page_res - 0.5
+            mx = np.broadcast_to(xs_p[None, :], (out_h, out_w)).astype(np.float32)
+            my = np.broadcast_to(ys_p[:, None], (out_h, out_w)).astype(np.float32)
+            dx_c = cv2.remap(page_dx, mx, my, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            dy_c = cv2.remap(page_dy, mx, my, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) if self.apply_dy else np.zeros((out_h, out_w), dtype=np.float32)
+            results.append((dx_c.astype(np.float32), dy_c.astype(np.float32), max_eff_p))
+        return results
 
     @torch.no_grad()
     def predict_displacement_mm_batch(
@@ -2240,6 +2769,8 @@ class CleanRoomCropPhaseAligner:
         use_flip_tta: bool = False,
         stitch_page: bool = True,
         dx_bilat_sigma_mm: float = 0.0,
+        post_bilat_dx_mm: float = 0.0,
+        post_bilat_range_mm: float = 0.08,
         div_flags: list[tuple[float, float]] | None = None,
     ) -> list[tuple[np.ndarray, np.ndarray, float]]:
         """Predict dense residual (dx_mm, dy_mm) maps (H_align x W_align) and grid_prob per crop.
@@ -2262,6 +2793,8 @@ class CleanRoomCropPhaseAligner:
                 div_flags=div_flags,
                 use_flip_tta=True,
                 stitch_page=stitch_page,
+                post_bilat_dx_mm=post_bilat_dx_mm,
+                post_bilat_range_mm=post_bilat_range_mm,
             )
         if self.is_costvol:
             return self._predict_costvol_batch(
@@ -3316,18 +3849,41 @@ class WaveParseCleanRoomDigitizer:
         time_origin_offset_mm: float = -0.070,
         enable_extremum_preservation: bool = True,
         dx_bilat_sigma_mm: float = 0.0,
+        aligner_bilat_dx_mm: float = 0.0,
+        aligner_bilat_range_mm: float = 0.08,
         aligner_apply_dy: bool | None = None,
         secondary_decoder_weights: Path | None = None,
         page_grid_refiner_weights: Path | None = None,
         page_grid_refiner_mode: str = "both",
         force_exact_rectified_scale: bool = False,
+        force_decoder_use_aligner: bool = False,
+        disable_decoder_s4_shift: bool = False,
+        decoder_use_flip_tta: bool | None = None,
+        secondary_decoder_use_flip_tta: bool | None = None,
+        quality: str | None = None,
     ) -> None:
+        if quality is not None:
+            preset = resolve_public_mit_weights(quality)
+            if rectifier_weights is None:
+                rectifier_weights = preset["rectifier"]
+            if crop_aligner_weights is None:
+                crop_aligner_weights = preset["crop_aligner"]
+            if decoder_weights is None:
+                decoder_weights = preset["decoder"]
+            if secondary_decoder_weights is None and preset["secondary_decoder"] is not None:
+                secondary_decoder_weights = preset["secondary_decoder"]
+            if aligner_bilat_dx_mm == 0.0:
+                aligner_bilat_dx_mm = PUBLIC_MIT_V06_BILAT_DX_MM
+                aligner_bilat_range_mm = PUBLIC_MIT_V06_BILAT_RANGE_MM
+        self.quality_preset = quality or ("flagship" if secondary_decoder_weights is not None else "fast")
         if page_grid_refiner_mode not in ("both", "dy_only"):
             raise ValueError(
                 f"Unsupported page_grid_refiner_mode={page_grid_refiner_mode!r}; expected 'both' or 'dy_only'."
             )
         self.page_grid_refiner_mode = str(page_grid_refiner_mode)
         self.force_exact_rectified_scale = bool(force_exact_rectified_scale)
+        self.force_decoder_use_aligner = bool(force_decoder_use_aligner)
+        self.disable_decoder_s4_shift = bool(disable_decoder_s4_shift)
         self.rectifier = CleanRoomGridRectifier(rectifier_weights, device=device) if use_rectifier else None
         self.page_grid_refiner: CleanRoomPageGridRefiner | None = (
             CleanRoomPageGridRefiner(page_grid_refiner_weights, device=device)
@@ -3337,18 +3893,22 @@ class WaveParseCleanRoomDigitizer:
         self.decoder = CleanRoomLeadDecoder(
             decoder_weights,
             device=device,
+            use_flip_tta=decoder_use_flip_tta,
             enable_extremum_preservation=enable_extremum_preservation,
         )
         self.secondary_decoder: CleanRoomLeadDecoder | None = (
             CleanRoomLeadDecoder(
                 secondary_decoder_weights,
                 device=device,
+                use_flip_tta=secondary_decoder_use_flip_tta,
                 enable_extremum_preservation=enable_extremum_preservation,
             )
             if secondary_decoder_weights is not None
             else None
         )
         self.dx_bilat_sigma_mm = float(dx_bilat_sigma_mm)
+        self.aligner_bilat_dx_mm = float(aligner_bilat_dx_mm)
+        self.aligner_bilat_range_mm = float(aligner_bilat_range_mm)
         self.crop_aligner: CleanRoomCropPhaseAligner | None = None
         needs_crop_aligner = not (self.decoder.is_gridformer_v6 and not self.decoder.use_v7b_prealign)
         if crop_aligner_weights is not None or use_crop_aligner is True or (use_crop_aligner is None and needs_crop_aligner):
@@ -3357,6 +3917,23 @@ class WaveParseCleanRoomDigitizer:
                 device=device,
                 apply_dy=aligner_apply_dy,
             )
+            if self.force_decoder_use_aligner or ((self.crop_aligner.is_grid_aligner_v9 or self.crop_aligner.is_grid_aligner_v10) and self.decoder.is_gridformer_v3):
+                self.decoder.use_v7b_prealign = True
+                if self.secondary_decoder is not None and self.secondary_decoder.is_gridformer_v3:
+                    self.secondary_decoder.use_v7b_prealign = True
+        if self.disable_decoder_s4_shift:
+            def _make_zero_s4_shift():
+                def _zero_s4_shift(ctx_s4, rgb, ref_div, feat_s4, has_grid, *, extra_feats=None, bypass=False):
+                    b_s, _, h4_s, w4_s = feat_s4.shape
+                    z = feat_s4.new_zeros((b_s, 1, h4_s, w4_s), dtype=torch.float32)
+                    zy = feat_s4.new_zeros((b_s, 1, 1, w4_s), dtype=torch.float32)
+                    return feat_s4, (list(extra_feats) if extra_feats is not None else []), {
+                        "s4_dx_coarse_mm": z, "s4_dy_coarse_mm": zy, "s4_dx_fine_mm": z, "s4_dy_fine_mm": zy, "s4_dx_mm": z, "s4_dy_mm": zy,
+                    }
+                return _zero_s4_shift
+            for _dec_obj in (self.decoder, self.secondary_decoder):
+                if _dec_obj is not None and _dec_obj.is_gridformer_v3 and hasattr(_dec_obj.model, "s4_shift"):
+                    _dec_obj.model.s4_shift.forward = _make_zero_s4_shift()
         self.fullrow_timing: CleanRoomFullRowTimingAligner | None = (
             CleanRoomFullRowTimingAligner(fullrow_timing_weights, device=device)
             if fullrow_timing_weights is not None
@@ -3386,27 +3963,9 @@ class WaveParseCleanRoomDigitizer:
             rect_res = self.rectifier.rectify(rgb, target_px_per_mm=8.0)
             work_rgb = rect_res.rectified_rgb
 
-        # Self-correcting 4-way orientation verification on the isotropic rectified sheet:
-        # Try landscape orientations first if rectified image ended up portrait (catches any 90/180/270 rot miss!)
-        h_w, w_w = work_rgb.shape[:2]
-        cand_ks = (1, 3, 0, 2) if (h_w > w_w * 1.08) else (0, 2, 1, 3)
-        det: UniversalLayoutDetection | None = None
-        chosen_k = 0
-        last_exc: Exception | None = None
+        # Self-correcting 4-way orientation verification + zero-duplicate-OCR geometry fallback
         init_speed = float(paper_speed_mm_s) if paper_speed_mm_s is not None else 25.0
-        for k_rot in cand_ks:
-            img_try = work_rgb if k_rot == 0 else np.ascontiguousarray(np.rot90(work_rgb, k=k_rot))
-            try:
-                det_try = detect_universal_layout(img_try, paper_speed_mm_s=init_speed)
-                if det_try.metadata.get("matchedGridLabels", 0) >= 5 or det is None:
-                    det = det_try
-                    chosen_k = k_rot
-                    if det_try.metadata.get("matchedGridLabels", 0) >= 6:
-                        break
-            except Exception as exc:
-                last_exc = exc
-        if det is None:
-            raise last_exc or RuntimeError("Could not detect ECG layout in any orientation")
+        det, chosen_k = detect_universal_layout_with_orientation(work_rgb, paper_speed_mm_s=init_speed)
         if chosen_k != 0:
             work_rgb = np.ascontiguousarray(np.rot90(work_rgb, k=chosen_k))
             if rect_res is not None and rect_res.rect_to_orig_x is not None and rect_res.rect_to_orig_y is not None:
@@ -3445,8 +4004,15 @@ class WaveParseCleanRoomDigitizer:
             and ((not is_gf3_primary) or gf3_uses_v7b)
         )
         is_v7_aligner = bool(use_aligner and self.crop_aligner is not None and self.crop_aligner.is_dual_costvol_v7)
-        # Always feed V7/V7b its exact native 64.0 mm horizontal span (decoupled from 70.0 mm GridFormerV3.5!)
-        align_span_x_mm = 64.0 if is_v7_aligner else 62.5 * (self.decoder.crop_w / self.decoder.active_w)
+        # Always feed V7/V7b/V8/V9/V10 its exact native horizontal span (64.0 mm for V7/V7b, 80.0 mm crop slice for V9/V10)
+        if is_v7_aligner and self.crop_aligner is not None and self.crop_aligner.is_grid_aligner_v10:
+            align_span_x_mm = ALIGN_V9_SPAN_X_MM
+        elif is_v7_aligner and self.crop_aligner is not None and self.crop_aligner.is_grid_aligner_v9:
+            align_span_x_mm = float(self.crop_aligner.span_x_mm_model)
+        elif is_v7_aligner:
+            align_span_x_mm = 64.0
+        else:
+            align_span_x_mm = 62.5 * (self.decoder.crop_w / self.decoder.active_w)
         primary_span_y_mm = float(getattr(self.decoder, "span_y_mm", 80.0))  # 80.0 mm (V1/V2/GF3) or 76.8 mm (V3/ConvNeXt)
         align_pad_x_mm = (align_span_x_mm - 62.5) / 2.0  # 0.75 mm
         if self.force_exact_rectified_scale and rect_res is not None and rect_res.was_dewarped and rect_res.px_per_mm > 0:
@@ -3580,12 +4146,17 @@ class WaveParseCleanRoomDigitizer:
         crop_ytops_mm: list[float] = []
         div_flags: list[tuple[float, float]] = []
         is_v7_aligner = bool(use_aligner and self.crop_aligner is not None and self.crop_aligner.is_dual_costvol_v7)
-        # Always feed the aligner its own native vertical mm span (80.0 mm for V7/V7b/V7c) centered on y_baseline_px,
+        is_v10_aligner = bool(use_aligner and self.crop_aligner is not None and self.crop_aligner.is_grid_aligner_v10)
+        # Always feed the aligner its own native vertical mm span (80.0 mm for V7/V7b/V7c/V9, 80.0 mm crop slice for V10)
         # decoupled from decoder span_y_mm (e.g. 76.8 mm for ConvNeXt-768) so ref_5mm/ref_1mm never suffer scale beat!
         align_span_y_mm = (
-            float(getattr(self.crop_aligner, "span_y_mm_model", primary_span_y_mm))
-            if (use_aligner and self.crop_aligner is not None and is_v7_aligner)
-            else primary_span_y_mm
+            ALIGN_V9_SPAN_Y_MM
+            if is_v10_aligner
+            else (
+                float(getattr(self.crop_aligner, "span_y_mm_model", primary_span_y_mm))
+                if (use_aligner and self.crop_aligner is not None and is_v7_aligner)
+                else primary_span_y_mm
+            )
         )
         n_cols_max = max((p.col_idx for p in det.panels if not p.is_rhythm), default=3) + 1
         for p_idx, p in enumerate(det.panels):
@@ -3602,7 +4173,7 @@ class WaveParseCleanRoomDigitizer:
                 h_ld = 1.0 if ((not p.is_rhythm) and k == 0 and col_i > 0) else 0.0
                 h_rd = 1.0 if ((not p.is_rhythm) and k == (n_chunks - 1) and col_i < (n_cols_max - 1)) else 0.0
                 div_flags.append((h_ld, h_rd))
-                if use_aligner and self.crop_aligner is not None:
+                if use_aligner and self.crop_aligner is not None and not is_v10_aligner:
                     Ha, Wa = self.crop_aligner.crop_h, self.crop_aligner.crop_w
                     xs_a = x_left_align_px + (np.arange(Wa, dtype=np.float64) + 0.5) * (align_span_x_mm * det.px_per_mm_x / Wa)
                     ys_a = y_top_align_px + (np.arange(Ha, dtype=np.float64) + 0.5) * (align_span_y_mm * det.px_per_mm_y / Ha)
@@ -3616,9 +4187,31 @@ class WaveParseCleanRoomDigitizer:
                         prev_c = cv2.remap(work_rgb, mx_a, my_a, interpolation=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
                     preview_crops.append(prev_c)
 
-        # 2.5x-zoomed global-phase-anchored micro-aligner (V7b pure-dx default, or explicit --crop-aligner-weights)
+        # 2.5x-zoomed global-phase-anchored micro-aligner (or full-page multi-row joint GridAlignerV10!)
         align_disps: list[tuple[np.ndarray, np.ndarray, float]] | None = None
-        if use_aligner and self.crop_aligner is not None and preview_crops:
+        if is_v10_aligner and self.crop_aligner is not None and crop_xlefts_mm:
+            gp_mm = (
+                (global_phase[0] / det.px_per_mm_x, global_phase[1] / det.px_per_mm_y)
+                if global_phase is not None
+                else None
+            )
+            align_disps = self.crop_aligner.predict_fullpage_for_crops(
+                rgb=rgb,
+                work_rgb=work_rgb,
+                rect_res=rect_res,
+                det=det,
+                use_direct_orig=use_direct_orig,
+                crop_xlefts_mm=crop_xlefts_mm,
+                crop_ytops_mm=crop_ytops_mm,
+                crop_span_x_mm=align_span_x_mm,
+                crop_span_y_mm=align_span_y_mm,
+                global_phase_mm=gp_mm,
+                time_origin_offset_mm=self.time_origin_offset_mm,
+                use_flip_tta=True,
+                post_bilat_dx_mm=self.aligner_bilat_dx_mm,
+                post_bilat_range_mm=self.aligner_bilat_range_mm,
+            )
+        elif use_aligner and self.crop_aligner is not None and preview_crops:
             gp_mm = (
                 (global_phase[0] / det.px_per_mm_x, global_phase[1] / det.px_per_mm_y)
                 if global_phase is not None
@@ -3635,11 +4228,17 @@ class WaveParseCleanRoomDigitizer:
                 t_np = (np95_mm - 1.85) / 0.40
                 sig_y_adapt = 25.0 * (1.0 - t_np) + 5.5 * t_np
             is_v8_aligner = bool(self.crop_aligner.is_dual_costvol_v8)
+            is_v9_aligner = bool(self.crop_aligner.is_grid_aligner_v9)
             if is_v8_aligner:
                 # Cycle 13 V8 full-2D aligner: preserve knife-edge 2D diagonal sheet-fed roller steps across rows
                 # (ZERO 25-mm cross-row smearing; light 0.35 mm X x 3.5 mm Y seam feathering only!).
                 sig_x_use = 0.35
                 sig_y_use = 3.5
+            elif is_v9_aligner:
+                # Cycle 17 V9 native 20 px/mm dual-pass aligner: preserve crisp 5-mm knees while pooling vertically
+                # across stacked rows (25 mm on planar sheets, 5.5 mm on curved 3D handheld phones).
+                sig_x_use = 0.70
+                sig_y_use = sig_y_adapt
             else:
                 sig_x_use = 1.0 if is_v7_aligner else 1.5
                 sig_y_use = sig_y_adapt
@@ -3654,6 +4253,8 @@ class WaveParseCleanRoomDigitizer:
                 global_phase_mm=gp_mm,
                 use_flip_tta=is_v7_aligner,
                 dx_bilat_sigma_mm=self.dx_bilat_sigma_mm,
+                post_bilat_dx_mm=self.aligner_bilat_dx_mm,
+                post_bilat_range_mm=self.aligner_bilat_range_mm,
                 div_flags=div_flags if is_v7_aligner else None,
             )
             # Conditional 2nd-pass iterative Vernier refinement for phase-based v2_PAGE on steep curls (>0.40 mm);
@@ -3851,6 +4452,16 @@ class WaveParseCleanRoomDigitizer:
             finite_diffs = np.concatenate(
                 [v[np.isfinite(v)] for v in disagreement_uv.values() if np.isfinite(v).any()]
             ) if any(np.isfinite(v).any() for v in disagreement_uv.values()) else np.empty(0, dtype=np.float64)
+            per_lead_dis: dict[str, dict[str, float]] = {}
+            max_lead_p95: float | None = None
+            for ld in ALL_12_LEADS:
+                dv = disagreement_uv.get(ld)
+                if dv is not None and np.isfinite(dv).any():
+                    dv_fin = dv[np.isfinite(dv)]
+                    l_med = round(float(np.median(dv_fin)), 2)
+                    l_p95 = round(float(np.percentile(dv_fin, 95)), 2)
+                    per_lead_dis[ld] = {"medianUv": l_med, "p95Uv": l_p95}
+                    max_lead_p95 = l_p95 if max_lead_p95 is None else max(max_lead_p95, l_p95)
             ensemble_telemetry = {
                 "enabled": True,
                 "primaryDecoderWeights": self.decoder.weight_path.name,
@@ -3860,8 +4471,12 @@ class WaveParseCleanRoomDigitizer:
                 "rule": "0.60_primary_0.40_secondary_finite_fallback",
                 "disagreementMedianUv": round(float(np.median(finite_diffs)), 2) if len(finite_diffs) > 0 else None,
                 "disagreementP95Uv": round(float(np.percentile(finite_diffs, 95)), 2) if len(finite_diffs) > 0 else None,
+                "maxLeadDisagreementP95Uv": max_lead_p95,
+                "perLeadDisagreement": per_lead_dis,
             }
 
+        det_meta = det.metadata if isinstance(det.metadata, dict) else {}
+        rect_meta = rect_res.metadata if (rect_res is not None and isinstance(rect_res.metadata, dict)) else {}
         out = DigitizationOutput(
             leads_uv=leads_uv,
             short_ii_uv=short_ii_uv,
@@ -3877,7 +4492,12 @@ class WaveParseCleanRoomDigitizer:
                 "license": "MIT",
                 "layout": det.layout_name,
                 "isCabrera": det.is_cabrera,
+                "layoutFallback": bool(det_meta.get("layoutFallback", False)),
+                "layoutConfidence": str(det_meta.get("layoutConfidence", "ocr_ransac")),
+                "matchedGridLabels": int(det_meta.get("matchedGridLabels", 0)),
                 "wasDewarped": bool(rect_res and rect_res.was_dewarped),
+                "nonplanarP95Mm": round(float(rect_meta.get("nonplanarP95Mm", 0.0)), 3),
+                "sourceImageShape": [int(rgb.shape[0]), int(rgb.shape[1])],
                 "orientationRotCw": rect_res.orientation_rot_cw if rect_res else 0,
                 "intersectionsMeshed": rect_res.intersections_meshed if rect_res else 0,
                 "panelsDecoded": len(det.panels),
@@ -4034,13 +4654,15 @@ class WaveParseCleanRoomDigitizer:
                         map_x = (map_x + dx_fr_mm_crop * float(det.px_per_mm_x) + dx_v2_px).astype(np.float32)
                         map_y = (map_y + dy_v2_px).astype(np.float32)
                     else:
-                        if abs(align_span_y_mm - span_y_mm) < 1e-4:
+                        if abs(align_span_x_mm - span_x_mm) < 1e-4 and abs(align_span_y_mm - span_y_mm) < 1e-4:
                             dx_px = cv2.resize(dx_mm_a, (W, H), interpolation=cv2.INTER_LINEAR) * float(det.px_per_mm_x)
                             dy_px = cv2.resize(dy_mm_a, (W, H), interpolation=cv2.INTER_LINEAR) * float(det.px_per_mm_y)
                         else:
-                            # Exact centered physical mm vertical slice when aligner span_y_mm (80.0 mm) != decoder span_y_mm (76.8 mm)
+                            # Exact centered physical mm slice when aligner span_x/y_mm (e.g. V9 80x80 mm) != decoder span_x/y_mm (e.g. V2e 64x80 mm)
                             Ha_a, Wa_a = dx_mm_a.shape[:2]
-                            u_a = np.broadcast_to(((np.arange(W, dtype=np.float32) + 0.5) * (float(Wa_a) / float(W)) - 0.5)[None, :], (H, W)).astype(np.float32)
+                            x_dec_mm = (np.arange(W, dtype=np.float32) + 0.5) * (span_x_mm / float(W))
+                            x_al_mm = x_dec_mm + 0.5 * (align_span_x_mm - span_x_mm)
+                            u_a = np.broadcast_to((x_al_mm * (float(Wa_a) / align_span_x_mm) - 0.5)[None, :], (H, W)).astype(np.float32)
                             y_dec_mm = (np.arange(H, dtype=np.float32) + 0.5) * (span_y_mm / float(H))
                             y_al_mm = y_dec_mm + 0.5 * (align_span_y_mm - span_y_mm)
                             v_a = np.broadcast_to((y_al_mm * (float(Ha_a) / align_span_y_mm) - 0.5)[:, None], (H, W)).astype(np.float32)

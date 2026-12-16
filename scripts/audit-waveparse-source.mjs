@@ -79,8 +79,10 @@ const runtimeManifest = JSON.parse(await fs.readFile(path.join(root, 'config/wav
 for (const forbiddenKey of ['engineCommit', 'sourceUrl', 'sourceFiles', 'models']) {
   assert(!(forbiddenKey in runtimeManifest), `Removed legacy runtime key present: ${forbiddenKey}`);
 }
-assert(Array.isArray(runtimeManifest.cleanroomModels) && runtimeManifest.cleanroomModels.length === 2, 'Expected 2 MIT cleanroomModels entries');
+assert(Array.isArray(runtimeManifest.cleanroomModels) && runtimeManifest.cleanroomModels.length === 3, 'Expected 3 MIT cleanroomModels entries');
 assert(runtimeManifest.cleanroomModels.every(model => model.license === 'MIT'), 'All cleanroomModels must declare MIT license');
+assert(Array.isArray(runtimeManifest.optionalModels) && runtimeManifest.optionalModels.length === 1, 'Expected 1 optional MIT flagship model entry');
+assert(runtimeManifest.optionalModels.every(model => model.license === 'MIT' && model.quality === 'flagship'), 'All optionalModels must declare MIT license and flagship quality');
 const stub = await fs.readFile(path.join(root, 'src/lib/local-reference.ts'), 'utf8');
 assert(/LOCAL_REFERENCE_DIGITIZATIONS: KnownDigitization\[\] = \[\]/.test(stub), 'Private reference source was not stubbed');
 const report = { schemaVersion: 1, fileCount: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0),

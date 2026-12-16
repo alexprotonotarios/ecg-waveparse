@@ -36,7 +36,12 @@ from ecg_pipeline.cleanroom.io_utils import (
     write_leads_csv,
     write_waveparse_uncertainty_csv,
 )
-from ecg_pipeline.cleanroom.pipeline import WaveParseCleanRoomDigitizer
+from ecg_pipeline.cleanroom.pipeline import (
+    PUBLIC_MIT_V06_BILAT_DX_MM,
+    PUBLIC_MIT_V06_BILAT_RANGE_MM,
+    WaveParseCleanRoomDigitizer,
+    resolve_public_mit_weights,
+)
 from ecg_pipeline.downstream_export import (
     render_any_layout_paper,
     write_downstream_json,
@@ -53,28 +58,55 @@ def main() -> None:
     ap.add_argument("input", help="Path to untouched ECG image (PNG/JPEG/WebP/TIFF) or PDF.")
     ap.add_argument("--out-dir", required=True, help="Output directory for digitized exports.")
     ap.add_argument("--device", default="auto", help="Compute device: auto, cpu, mps, cuda.")
+    ap.add_argument(
+        "--quality",
+        choices=["fast", "flagship"],
+        default=None,
+        help=(
+            "Optional v0.6.0 pure-MIT preset: 'fast' (default solo: RectV5 + GridAlignerV10.1 + "
+            "GFv7.1 ConvNeXt-Base, ~329 MiB) or 'flagship' (dual-backbone ensemble adding GFv7.1 "
+            "SwinV2-Base, +205 MiB, for dual-backbone selective-QA disagreement)."
+        ),
+    )
     ap.add_argument("--rectifier-weights", default=None, help="Optional explicit path to rectifier .pt.")
     ap.add_argument(
         "--decoder-weights",
         default=None,
-        help=(
-            "Optional explicit path to lead decoder .pt (required to opt into a non-default/legacy checkpoint). "
-            "Defaults strictly to Stage-2 V2e decoder "
-            "(`v3/lead-decoder-v2e-stage2-v7b/waveparse-v2e-stage2-v7b-step2400-fp16.pt`, 54.2 MB fp16, "
-            "resolved under WAVEPARSE_CLEANROOM_WEIGHTS_DIR or /Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1); "
-            "no automatic fallback."
-        ),
+        help="Optional explicit path to primary lead decoder .pt (overrides preset resolution).",
+    )
+    ap.add_argument(
+        "--secondary-decoder-weights",
+        default=None,
+        help="Optional explicit path to secondary lead decoder .pt for 2-backbone ensemble (e.g. GFv7.1 SwinV2-Base).",
     )
     ap.add_argument(
         "--crop-aligner-weights",
         default=None,
-        help=(
-            "Optional explicit path to crop timing aligner .pt (required to opt into a non-default/legacy checkpoint). "
-            "Defaults strictly to V7b pure-dx aligner "
-            "(`v3/self-align-v7b-puredx/waveparse-self-align-v7b-bestd0-fp16.pt`, 7.2 MB fp16, resolved "
-            "under WAVEPARSE_CLEANROOM_WEIGHTS_DIR or /Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1); "
-            "no automatic fallback."
-        ),
+        help="Optional explicit path to crop/page timing aligner .pt (overrides preset resolution).",
+    )
+    ap.add_argument(
+        "--aligner-bilat-dx-mm",
+        type=float,
+        default=None,
+        help="Post-aligner 1D bilateral horizontal smoothing sigma in mm (defaults to 2.8 for V9/V10 aligners, 0.0 otherwise).",
+    )
+    ap.add_argument(
+        "--aligner-bilat-range-mm",
+        type=float,
+        default=PUBLIC_MIT_V06_BILAT_RANGE_MM,
+        help="Post-aligner 1D bilateral range sigma in mm (default 0.08).",
+    )
+    ap.add_argument(
+        "--decoder-flip-tta",
+        choices=["auto", "true", "false"],
+        default="auto",
+        help="Horizontal flip-TTA override for primary decoder.",
+    )
+    ap.add_argument(
+        "--secondary-decoder-flip-tta",
+        choices=["auto", "true", "false"],
+        default="auto",
+        help="Horizontal flip-TTA override for secondary decoder.",
     )
     ap.add_argument("--fullrow-timing-weights", default=None, help="Optional explicit path to full-row timing .pt.")
     ap.add_argument("--paper-speed-mm-s", type=float, default=None, help="Override paper speed (e.g. 25 or 50); auto-detected if omitted.")
@@ -179,11 +211,40 @@ def main() -> None:
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
     # Path 2: 100% MIT Clean-Room Neural Pipeline (any layout, flatbed or curved phone photo)
+    explicit_any = any(
+        (args.rectifier_weights, args.decoder_weights, args.secondary_decoder_weights, args.crop_aligner_weights)
+    )
+    resolved_quality = args.quality
+    if resolved_quality is None and not explicit_any:
+        try:
+            resolve_public_mit_weights("fast")
+            resolved_quality = "fast"
+        except FileNotFoundError:
+            resolved_quality = None
+
+    dec_flip = None if args.decoder_flip_tta == "auto" else (args.decoder_flip_tta == "true")
+    sec_flip = None if args.secondary_decoder_flip_tta == "auto" else (args.secondary_decoder_flip_tta == "true")
+    align_path = Path(args.crop_aligner_weights) if args.crop_aligner_weights else None
+    bilat_dx = args.aligner_bilat_dx_mm
+    if bilat_dx is None:
+        if resolved_quality in ("fast", "flagship") or (
+            align_path is not None and ("v10" in align_path.name.lower() or "v9" in align_path.name.lower())
+        ):
+            bilat_dx = PUBLIC_MIT_V06_BILAT_DX_MM
+        else:
+            bilat_dx = 0.0
+
     cr = WaveParseCleanRoomDigitizer(
         rectifier_weights=Path(args.rectifier_weights) if args.rectifier_weights else None,
         decoder_weights=Path(args.decoder_weights) if args.decoder_weights else None,
-        crop_aligner_weights=Path(args.crop_aligner_weights) if args.crop_aligner_weights else None,
+        secondary_decoder_weights=Path(args.secondary_decoder_weights) if args.secondary_decoder_weights else None,
+        crop_aligner_weights=align_path,
         fullrow_timing_weights=Path(args.fullrow_timing_weights) if args.fullrow_timing_weights else None,
+        aligner_bilat_dx_mm=float(bilat_dx),
+        aligner_bilat_range_mm=float(args.aligner_bilat_range_mm),
+        decoder_use_flip_tta=dec_flip,
+        secondary_decoder_use_flip_tta=sec_flip,
+        quality=resolved_quality,
         device=args.device,
     )
     rect_r, det, dig = cr.digitize(
@@ -242,6 +303,7 @@ def main() -> None:
     meta = {
         "engine": "waveparse_cleanroom_mit_v1",
         "license": "MIT",
+        "quality": cr.quality_preset,
         "layout": det.layout_name,
         "isCabrera": det.is_cabrera,
         "inputImage": str(in_path),

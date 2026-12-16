@@ -316,6 +316,7 @@ type PublishedCandidateResult = {
 type DigitizerExecutionOptions = {
   signal?: AbortSignal
   candidateMode?: "production" | "exhaustive" | "trace"
+  quality?: "fast" | "flagship"
   onStage?: (stage: string, durationMs: number) => void
 }
 
@@ -373,7 +374,7 @@ export async function digitizeRun(
     return {
       status: "failed",
       message:
-        "Legacy provisional trace mode was removed in WaveParse v0.5.0 with the Open-ECG-Digitizer fallback; use default production mode.",
+        "Legacy provisional trace mode was removed in WaveParse v0.5.0+ with the Open-ECG-Digitizer fallback; use default production mode.",
       updatedAt: new Date().toISOString(),
     }
   }
@@ -382,6 +383,7 @@ export async function digitizeRun(
     const neuralStarted = performance.now()
     const neuralResult = await tryNeuralDigitizeRun(run, verifiedSourceSha256, {
       signal: options.signal,
+      quality: options.quality,
     })
     if (neuralResult) {
       options.onStage?.("neural_3x4_digitizer", performance.now() - neuralStarted)

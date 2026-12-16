@@ -34,8 +34,13 @@ def measure_cleanroom_calibration_pulses(
     px_per_mm_y: float,
     row_baselines_px: list[float],
     col0_x_start_px: float,
+    search_left_mm: float = 14.0,
+    search_right_mm: float = 1.5,
+    clean_gray: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Measure rectangular calibration pulses to the left of column-0 panels on ANY layout."""
+    """Measure rectangular calibration pulses near a column start on ANY layout & grid color."""
+    from ecg_pipeline.universal_layout import _clean_grid_for_ocr, _is_red_dominant_grid
+
     h_img, w_img = work_rgb.shape[:2]
     r_ch = work_rgb[:, :, 0].astype(np.float32)
     g_ch = work_rgb[:, :, 1].astype(np.float32)
@@ -44,12 +49,32 @@ def measure_cleanroom_calibration_pulses(
     px_x = max(float(px_per_mm_x), 1.0)
     px_y = max(float(px_per_mm_y), 1.0)
 
-    hs_mm: list[float] = []
-    ws_mm: list[float] = []
+    # Color-agnostic gridline cancellation on non-red (green/blue/olive/teal) sheets so
+    # vertical/horizontal gridlines never masquerade as rectangular calibration pulses.
+    if clean_gray is not None:
+        work_gray = clean_gray.astype(np.float32)
+        use_clean_thresh = True
+    elif (not is_monochrome) and (not _is_red_dominant_grid(work_rgb)):
+        clean_rgb = _clean_grid_for_ocr(work_rgb, 0.5 * (px_x + px_y))
+        work_gray = cv2.cvtColor(clean_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        use_clean_thresh = True
+    else:
+        work_gray = r_ch
+        use_clean_thresh = False
 
-    # Calibration pulses sit within roughly [x_start - 14 mm, x_start + 1 mm]
-    x0 = max(0, int(round(col0_x_start_px - 14.0 * px_x)))
-    x1 = min(w_img, int(round(col0_x_start_px + 1.5 * px_x)))
+    # Cap upward & downward search below neighboring rows so adjacent baselines cannot fake a pulse
+    sorted_rows = sorted(float(y) for y in row_baselines_px)
+    if len(sorted_rows) >= 2:
+        min_gap_mm = float(np.min(np.diff(sorted_rows))) / px_y
+        max_up_mm = float(np.clip(min_gap_mm - 3.0, 12.5, 23.5))
+        max_down_mm = float(np.clip(min_gap_mm - 3.5, 8.5, 17.5))
+    else:
+        max_up_mm = 23.5
+        max_down_mm = 17.5
+
+    # Calibration pulses sit within [x_start - search_left_mm, x_start + search_right_mm]
+    x0 = max(0, int(round(col0_x_start_px - float(search_left_mm) * px_x)))
+    x1 = min(w_img, int(round(col0_x_start_px + float(search_right_mm) * px_x)))
     if x1 - x0 < max(24, int(round(4.0 * px_x))):
         return {
             "pulseDetectedRows": 0,
@@ -57,90 +82,162 @@ def measure_cleanroom_calibration_pulses(
             "pulseWidthMm": None,
             "pulseGainMmPerMv": None,
             "pulseSpeedMmPerSecond": None,
+            "pulseLeftXpx": None,
+            "pulseRightXpx": None,
             "isMonochrome": is_monochrome,
         }
 
-    for ymid_f in row_baselines_px:
-        ymid = int(round(ymid_f))
-        y0 = max(0, int(round(ymid - 24.0 * px_y)))
-        y1 = min(h_img, int(round(ymid + 5.0 * px_y)))
-        if y1 - y0 < int(round(8.0 * px_y)):
-            continue
-        patch = r_ch[y0:y1, x0:x1]
-        bg = float(np.percentile(patch, 92))
-        if bg < 40.0:
-            continue
-
-        thresh = max(72.0 if is_monochrome else 42.0, 0.34 * bg if is_monochrome else 0.24 * bg)
-        dark_mask = (bg - patch) > thresh
-        ph, pw = patch.shape
-        if not np.any(dark_mask):
-            continue
-
-        # Estimate local row baseline in the left/right margins near ymid
-        b_lo = max(0, int(round((ymid - y0) - 3.5 * px_y)))
-        b_hi = min(ph, int(round((ymid - y0) + 3.5 * px_y)))
-        y_base = float(ymid - y0)
-        if b_hi > b_lo:
-            band_proj = dark_mask[b_lo:b_hi, :].mean(axis=1)
-            if float(band_proj.max()) >= 0.08:
-                y_base = float(b_lo + int(np.argmax(band_proj)))
-
-        # Look for vertical stems of the rectangular calibration pulse
-        col_height = dark_mask.sum(axis=0).astype(np.float32)
+    def _scan_pulses(gray_img: np.ndarray, cleaned: bool) -> list[tuple[float, float, float, float]]:
+        found: list[tuple[float, float, float, float]] = []
+        gap_close_k = max(3, int(round(0.65 * px_y)) | 1)
+        rad_s = max(1, int(round(0.35 * px_x)))
         min_stem_px = max(3.5 * px_y, 12.0)
-        stem_cols = np.flatnonzero(col_height >= min_stem_px)
-        if stem_cols.size < 2:
-            continue
 
-        # Group adjacent stem columns into distinct vertical strokes
-        splits = np.flatnonzero(np.diff(stem_cols) > max(2, int(round(0.4 * px_x)))) + 1
-        groups = np.split(stem_cols, splits)
-        centers = [float(np.mean(g)) for g in groups if len(g) >= 1]
-        if len(centers) < 2:
-            continue
+        for ymid_f in row_baselines_px:
+            ymid = int(round(ymid_f))
+            y0 = max(0, int(round(ymid - (max_up_mm + 1.5) * px_y)))
+            y1 = min(h_img, int(round(ymid + (max_down_mm + 1.5) * px_y)))
+            if y1 - y0 < int(round(8.0 * px_y)):
+                continue
+            patch = gray_img[y0:y1, x0:x1]
+            bg = float(np.percentile(patch, 92))
+            if bg < 40.0:
+                continue
 
-        best_pair: tuple[float, float, float] | None = None
-        for i in range(len(centers)):
-            for j in range(i + 1, len(centers)):
-                w_mm = (centers[j] - centers[i]) / px_x
-                if not (3.6 <= w_mm <= 12.5):
-                    continue
-                c_l = int(round(centers[i]))
-                c_r = int(round(centers[j]))
-                # Find the top horizontal bar connecting c_l..c_r above y_base
-                in_l = min(pw - 1, c_l + max(1, int(round(0.5 * px_x))))
-                in_r = max(in_l + 1, c_r - max(1, int(round(0.5 * px_x))))
-                top_hi = max(1, int(round(y_base - 3.2 * px_y)))
-                if top_hi <= 2 or in_r <= in_l:
-                    continue
-                inner_band = dark_mask[:top_hi, in_l:in_r]
-                row_fill = inner_band.mean(axis=1)
-                if row_fill.size == 0 or float(row_fill.max()) < 0.55:
-                    continue
-                top_y = int(np.argmax(row_fill))
-                # Verify hollow interior (reject solid dark text/black bars!)
-                mid_y0 = min(top_hi, top_y + max(2, int(round(1.2 * px_y))))
-                mid_y1 = max(mid_y0 + 1, int(round(y_base - 1.2 * px_y)))
-                interior_dark = float(dark_mask[mid_y0:mid_y1, in_l:in_r].mean()) if mid_y1 > mid_y0 else 0.0
-                if interior_dark > 0.30:
-                    continue
-                # Verify top bar contrasts cleanly with pixels immediately above it
-                above_y0 = max(0, top_y - max(3, int(round(1.5 * px_y))))
-                above_dark = float(dark_mask[above_y0:top_y, in_l:in_r].mean()) if top_y > above_y0 else 0.0
-                if above_dark > 0.35:
-                    continue
-                h_mm = (y_base - float(top_y)) / px_y
-                if not (3.6 <= h_mm <= 23.5):
-                    continue
-                score = float(row_fill[top_y]) - interior_dark - 0.5 * above_dark
-                if best_pair is None or score > best_pair[0]:
-                    best_pair = (score, h_mm, w_mm)
+            if cleaned:
+                thresh = max(55.0, 0.28 * bg)
+            else:
+                thresh = max(72.0 if is_monochrome else 42.0, 0.34 * bg if is_monochrome else 0.24 * bg)
+            dark_mask = (bg - patch) > thresh
+            ph, pw = patch.shape
+            if not np.any(dark_mask):
+                continue
 
-        if best_pair is not None:
-            hs_mm.append(best_pair[1])
-            ws_mm.append(best_pair[2])
+            ymid_loc = float(ymid - y0)
+            col_height = dark_mask.sum(axis=0).astype(np.float32)
+            stem_cols = np.flatnonzero(col_height >= min_stem_px)
+            if stem_cols.size < 2:
+                continue
 
+            splits = np.flatnonzero(np.diff(stem_cols) > max(2, int(round(0.4 * px_x)))) + 1
+            groups = np.split(stem_cols, splits)
+            centers = [float(np.mean(g)) for g in groups if len(g) >= 1]
+            if len(centers) < 2:
+                continue
+
+            # Allow upward ([ymid-H, ymid]), baseline-centered ([ymid-H/2, ymid+H/2]),
+            # and below-baseline ([ymid+5, ymid+15]) calibration pulses while staying within this row's band.
+            top_hi = max(1, min(ph - 4, int(round(ymid_loc + 8.0 * px_y))))
+            best_pair: tuple[float, float, float, float, float] | None = None
+            for i in range(len(centers)):
+                for j in range(i + 1, len(centers)):
+                    w_mm = (centers[j] - centers[i]) / px_x
+                    if not (3.6 <= w_mm <= 12.5):
+                        continue
+                    c_l = int(round(centers[i]))
+                    c_r = int(round(centers[j]))
+                    in_l = min(pw - 1, c_l + max(1, int(round(0.5 * px_x))))
+                    in_r = max(in_l + 1, c_r - max(1, int(round(0.5 * px_x))))
+                    if top_hi <= 2 or in_r <= in_l:
+                        continue
+                    inner_band = dark_mask[:top_hi, in_l:in_r]
+                    row_fill = inner_band.mean(axis=1)
+                    if row_fill.size == 0 or float(row_fill.max()) < 0.55:
+                        continue
+
+                    has_l = dark_mask[:, max(0, c_l - rad_s) : min(pw, c_l + rad_s + 1)].any(axis=1)
+                    has_r = dark_mask[:, max(0, c_r - rad_s) : min(pw, c_r + rad_s + 1)].any(axis=1)
+                    both_u8 = (has_l & has_r).astype(np.uint8).reshape(-1, 1)
+                    both_closed = cv2.morphologyEx(both_u8, cv2.MORPH_CLOSE, np.ones((gap_close_k, 1), np.uint8)).ravel() > 0
+
+                    hi_rows = np.flatnonzero(row_fill >= 0.55)
+                    if hi_rows.size == 0:
+                        continue
+                    r_splits = np.flatnonzero(np.diff(hi_rows) > max(2, int(round(0.6 * px_y)))) + 1
+                    cand_tops = [int(g[int(np.argmax(row_fill[g]))]) for g in np.split(hi_rows, r_splits)]
+
+                    for top_y in cand_tops:
+                        run_start = min(ph - 1, top_y + max(1, int(round(0.35 * px_y))))
+                        if not both_closed[run_start]:
+                            off_hits = np.flatnonzero(both_closed[run_start : min(ph, run_start + max(3, int(round(0.8 * px_y))))])
+                            if off_hits.size == 0:
+                                continue
+                            run_start += int(off_hits[0])
+                        zero_after = np.flatnonzero(~both_closed[run_start:])
+                        bot_y = int(run_start + zero_after[0] - 1) if zero_after.size > 0 else (ph - 1)
+
+                        # Pulse vertical midpoint must belong to this row (not the row above/below)
+                        p_mid_mm = (0.5 * (float(top_y) + float(bot_y)) - ymid_loc) / px_y
+                        if not (-13.0 <= p_mid_mm <= 13.0):
+                            continue
+                        h_mm = (float(bot_y) - float(top_y)) / px_y
+                        if not (3.6 <= h_mm <= max_up_mm):
+                            continue
+                        sy0 = min(ph - 1, top_y + max(1, int(round(0.45 * px_y))))
+                        sy1 = max(sy0 + 1, bot_y - max(1, int(round(0.35 * px_y))))
+                        if sy1 - sy0 < 3:
+                            continue
+                        stem_l = float(has_l[sy0:sy1].mean())
+                        stem_r = float(has_r[sy0:sy1].mean())
+                        if stem_l < 0.72 or stem_r < 0.72:
+                            continue
+                        # Verify stems terminate cleanly above top_y AND below bot_y (kills vertical gridlines!)
+                        ay0 = max(0, top_y - max(4, int(round(3.0 * px_y))))
+                        ay1 = max(0, top_y - max(2, int(round(0.9 * px_y))))
+                        if ay1 - ay0 >= 2:
+                            above_l = float(dark_mask[ay0:ay1, max(0, c_l - 1) : min(pw, c_l + 2)].any(axis=1).mean())
+                            above_r = float(dark_mask[ay0:ay1, max(0, c_r - 1) : min(pw, c_r + 2)].any(axis=1).mean())
+                            if above_l > 0.40 or above_r > 0.40:
+                                continue
+                        by0 = min(ph, bot_y + max(2, int(round(0.9 * px_y))))
+                        by1 = min(ph, bot_y + max(4, int(round(3.0 * px_y))))
+                        if by1 - by0 >= 2:
+                            below_l = float(dark_mask[by0:by1, max(0, c_l - 1) : min(pw, c_l + 2)].any(axis=1).mean())
+                            below_r = float(dark_mask[by0:by1, max(0, c_r - 1) : min(pw, c_r + 2)].any(axis=1).mean())
+                            if below_l > 0.40 or below_r > 0.40:
+                                continue
+                        # Verify hollow interior
+                        mid_y0 = min(bot_y, top_y + max(2, int(round(1.2 * px_y))))
+                        mid_y1 = max(mid_y0 + 1, bot_y - max(2, int(round(1.2 * px_y))))
+                        interior_dark = float(dark_mask[mid_y0:mid_y1, in_l:in_r].mean()) if mid_y1 > mid_y0 else 0.0
+                        if interior_dark > 0.30:
+                            continue
+                        # Verify top bar contrasts cleanly with pixels immediately above it
+                        above_y0 = max(0, top_y - max(3, int(round(1.5 * px_y))))
+                        above_dark = float(dark_mask[above_y0:top_y, in_l:in_r].mean()) if top_y > above_y0 else 0.0
+                        if above_dark > 0.35:
+                            continue
+                        score = float(row_fill[top_y]) + 0.35 * (stem_l + stem_r) - interior_dark - 0.5 * above_dark
+                        if best_pair is None or score > best_pair[0]:
+                            best_pair = (score, h_mm, w_mm, float(x0) + centers[i], float(x0) + centers[j])
+
+            if best_pair is not None:
+                found.append((best_pair[1], best_pair[2], best_pair[3], best_pair[4]))
+        return found
+
+    detected_rows = _scan_pulses(work_gray, use_clean_thresh)
+    min_good = max(2, len(row_baselines_px) // 2)
+    if (not use_clean_thresh) and len(detected_rows) < min_good:
+        clean_rgb2 = _clean_grid_for_ocr(work_rgb, 0.5 * (px_x + px_y))
+        clean_gray2 = cv2.cvtColor(clean_rgb2, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        alt_rows = _scan_pulses(clean_gray2, True)
+        if len(alt_rows) > len(detected_rows):
+            detected_rows = alt_rows
+
+    # Keep the dominant vertically aligned pulse column (calibration pulses align tightly in x across rows)
+    if len(detected_rows) >= 2:
+        tol_x = 3.0 * px_x
+        best_cluster: list[tuple[float, float, float, float]] = []
+        for ref in detected_rows:
+            cl = [d for d in detected_rows if abs(d[3] - ref[3]) <= tol_x]
+            if len(cl) > len(best_cluster):
+                best_cluster = cl
+        detected_rows = best_cluster
+
+    hs_mm = [d[0] for d in detected_rows]
+    ws_mm = [d[1] for d in detected_rows]
+    xl_med = round(float(np.median([d[2] for d in detected_rows])), 2) if detected_rows else None
+    xr_med = round(float(np.median([d[3] for d in detected_rows])), 2) if detected_rows else None
     h_med = round(float(np.median(hs_mm)), 2) if hs_mm else None
     w_med = round(float(np.median(ws_mm)), 2) if ws_mm else None
     return {
@@ -149,6 +246,8 @@ def measure_cleanroom_calibration_pulses(
         "pulseWidthMm": w_med,
         "pulseGainMmPerMv": _quantize_gain_mm(h_med),
         "pulseSpeedMmPerSecond": _quantize_speed_mm(w_med),
+        "pulseLeftXpx": xl_med,
+        "pulseRightXpx": xr_med,
         "isMonochrome": is_monochrome,
     }
 

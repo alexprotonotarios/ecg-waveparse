@@ -23,6 +23,7 @@ let activeId: string | undefined
 let runtimeHash = ""
 let device = "cpu"
 let mode: "production" | "trace" = "production"
+let quality: "fast" | "flagship" = "fast"
 const output = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n")
 // Stdout is reserved exclusively for the versioned line protocol.
 console.log = (...args) => console.error(...args)
@@ -53,7 +54,7 @@ async function verifiedResult(run: RunRecord | null) {
     if (!run.sourceIdentity || !run.assets.canonicalCsv?.identity || !verified) throw new RequestError("invalid_evidence_contract", "Segment map lacks its source or signal identity.")
     validateSegmentEvidence(JSON.parse(verified.bytes.toString("utf8")), { sourceSha256: run.sourceIdentity.sha256, canonicalSha256: run.assets.canonicalCsv.identity.sha256 })
   }
-  let waveparse = { version: release.version, runtimeManifestSha256: runtimeHash, device, mode }
+  let waveparse = { version: release.version, runtimeManifestSha256: runtimeHash, device, mode, quality }
   try { waveparse = JSON.parse(await fs.readFile(path.join(WORKSPACE_ROOT, run.localPath, "waveparse.json"), "utf8")) } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
   }
@@ -70,13 +71,13 @@ async function checkRuntime(runtimeDir: string) {
   runtimeHash = createHash("sha256").update(manifest).digest("hex")
   const python = path.join(runtimeDir, "engine", ".venv", "bin", "python")
   try {
-    await execute(python, [path.join(RESOURCE_ROOT, "runtime_setup.py"), "doctor", "--runtime-dir", runtimeDir, "--resource-root", RESOURCE_ROOT, "--device", device], {
+    await execute(python, [path.join(RESOURCE_ROOT, "runtime_setup.py"), "doctor", "--runtime-dir", runtimeDir, "--resource-root", RESOURCE_ROOT, "--device", device, "--quality", quality], {
       env: { ...process.env, WAVEPARSE_NODE: process.execPath, MPLBACKEND: "Agg",
         MPLCONFIGDIR: process.env.MPLCONFIGDIR || path.join(WORKSPACE_ROOT, ".cache", "matplotlib") },
       timeout: 360_000, maxBuffer: 1024 * 1024, signal: controller.signal,
     })
   } catch (error) {
-    throw new RequestError("runtime_unavailable", `Run ecg-waveparse setup, then doctor. ${String((error as { stderr?: string }).stderr || (error as Error).message).slice(-2500)}`)
+    throw new RequestError("runtime_unavailable", `Run ecg-waveparse setup${quality === "flagship" ? " --quality flagship" : ""}, then doctor. ${String((error as { stderr?: string }).stderr || (error as Error).message).slice(-2500)}`)
   }
 }
 
@@ -141,6 +142,10 @@ async function main() {
     throw new RequestError("invalid_request", "mode must be production or trace.")
   }
   mode = request.mode === "trace" ? "trace" : "production"
+  if (request.quality !== undefined && request.quality !== "fast" && request.quality !== "flagship") {
+    throw new RequestError("invalid_request", "quality must be fast or flagship.")
+  }
+  quality = request.quality === "flagship" ? "flagship" : "fast"
   const runtimeDir = request.runtimeDir ? path.resolve(textField(request, "runtimeDir")) : runtimeDirectory(RESOURCE_ROOT)
   process.env.OPEN_ECG_DIGITIZER_DIR = path.join(runtimeDir, "engine")
   process.env.WAVEPARSE_CLEANROOM_WEIGHTS_DIR = path.join(runtimeDir, "engine", "cleanroom")
@@ -169,7 +174,7 @@ async function main() {
   run.processing = { version: 1, state: "running", attempt: 1, recoveryCount: 0, queuedAt: startedAt, startedAt, heartbeatAt: startedAt, deadlineAt: new Date(Date.now() + Number(timeoutMs)).toISOString(), timeoutMs: Number(timeoutMs), ownerId: owner }
   run.status = "running"
   await saveRun(run)
-  await fs.writeFile(path.join(WORKSPACE_ROOT, run.localPath, "waveparse.json"), JSON.stringify({ version: release.version, runtimeManifestSha256: runtimeHash, device, mode }), { mode: 0o600 })
+  await fs.writeFile(path.join(WORKSPACE_ROOT, run.localPath, "waveparse.json"), JSON.stringify({ version: release.version, runtimeManifestSha256: runtimeHash, device, mode, quality }), { mode: 0o600 })
   output({ type: "started", runId: run.id })
   let timedOut = false
   const deadline = setTimeout(() => { timedOut = true; controller.abort(new Error("timeout")) }, Number(timeoutMs))
@@ -177,7 +182,7 @@ async function main() {
   const heartbeat = setInterval(() => { const now = new Date(); void fs.utimes(path.join(WORKSPACE_ROOT, run.localPath), now, now).catch(() => undefined) }, 5000)
   try {
     stageStarted=performance.now()
-    const patch = await digitizeRun(run, { candidateMode: mode, signal: controller.signal,onStage:(stage,duration)=>{stageDurationsMs[stage]=duration} })
+    const patch = await digitizeRun(run, { candidateMode: mode, quality, signal: controller.signal,onStage:(stage,duration)=>{stageDurationsMs[stage]=duration} })
     if (!controller.signal.aborted) run = { ...run, ...patch, assets: { ...run.assets, ...patch.assets } }
   } catch (error) {
     run.status = "failed"

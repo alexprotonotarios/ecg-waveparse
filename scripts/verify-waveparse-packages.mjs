@@ -58,8 +58,10 @@ for name in names:
     for (const forbiddenKey of ['engineCommit', 'sourceUrl', 'sourceFiles', 'models']) {
       assert(!(forbiddenKey in runtimeCfg), `Unexpected legacy runtime manifest key: ${forbiddenKey}`);
     }
-    assert.equal(runtimeCfg.cleanroomModels.length, 2);
+    assert.equal(runtimeCfg.cleanroomModels.length, 3);
     assert(runtimeCfg.cleanroomModels.every(model => model.license === 'MIT'));
+    assert.equal(runtimeCfg.optionalModels.length, 1);
+    assert(runtimeCfg.optionalModels.every(model => model.license === 'MIT' && model.quality === 'flagship'));
   }
   const manifest = JSON.parse(await fs.readFile(path.join(jsRuntime, 'payload-manifest.json'), 'utf8'));
   assert.deepEqual(Object.keys(manifest.files).sort(), [...distribution.runtimeFiles, 'cli.cjs', 'runner.cjs', 'runtime_setup.py'].sort());
@@ -101,18 +103,20 @@ import { Digitizer } from 'ecg-waveparse'; import assert from 'node:assert/stric
 const d = new Digitizer({workspaceDir:'./trace-mode',runtimeDir:'./absent-runtime'});
 await assert.rejects(d.digitize('absent.png',{mode:'invalid'}),{code:'invalid_request'});
 await assert.rejects(d.digitize('absent.png',{mode:'trace'}),{code:'runtime_unavailable'});
+await assert.rejects(d.digitize('absent.png',{quality:'invalid'}),{code:'invalid_request'});
+await assert.rejects(d.digitize('absent.png',{quality:'flagship'}),{code:'runtime_unavailable'});
 `);
   run(process.execPath, ['trace-mode.mjs']);
   run(consumerPython, ['-c', `
 import asyncio
 from ecg_waveparse import Digitizer, WaveParseError
 d=Digitizer(workspace_dir='python-trace-mode',runtime_dir='absent-runtime')
-for mode,code in [('invalid','invalid_request'),('trace','runtime_unavailable')]:
-    try: d.digitize('absent.png',mode=mode)
-    except WaveParseError as e: assert e.code==code,(mode,e.code)
+for kwargs,code in [({'mode':'invalid'},'invalid_request'),({'mode':'trace'},'runtime_unavailable'),({'quality':'invalid'},'invalid_request'),({'quality':'flagship'},'runtime_unavailable')]:
+    try: d.digitize('absent.png',**kwargs)
+    except WaveParseError as e: assert e.code==code,(kwargs,e.code)
     else: raise AssertionError('unexpected success')
-    try: asyncio.run(d.digitize_async('absent.png',mode=mode))
-    except WaveParseError as e: assert e.code==code,(mode,e.code)
+    try: asyncio.run(d.digitize_async('absent.png',**kwargs))
+    except WaveParseError as e: assert e.code==code,(kwargs,e.code)
     else: raise AssertionError('unexpected async success')
 `]);
   const extracted = path.join(scratch, 'source');

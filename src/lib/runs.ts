@@ -229,6 +229,10 @@ export type DigitizerQa = {
   leads: Record<string, DigitizerLeadQa>
   score?: number
   scoreBreakdown?: DigitizerCandidateScoreBreakdown
+  refuseAutomaticInterpretation?: boolean
+  refusalReasons?: string[]
+  uncertaintyScore01?: number
+  uncertaintySignals?: Record<string, unknown>
 }
 
 export type DigitizerInputVariant =
@@ -608,6 +612,10 @@ export type DigitizerReliabilitySummary = {
   confidenceReasons?: string[]
   inputQualityOutcome?: "acceptable" | "review" | "insufficient"
   inputQualityReasons?: string[]
+  refuseAutomaticInterpretation?: boolean
+  refusalReasons?: string[]
+  uncertaintyScore01?: number
+  uncertaintySignals?: Record<string, unknown>
   reviewRequired: true
 }
 
