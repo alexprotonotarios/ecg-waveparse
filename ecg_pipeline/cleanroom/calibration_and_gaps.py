@@ -475,6 +475,7 @@ def apply_physical_ink_witness_gaps(
     faint_rel_frac: float = 0.25,
     vertical_radius_px: int = 5,
     horizontal_radius_px: int = 2,
+    precomputed_ink_od: tuple[np.ndarray, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify decoded trace coordinates against physical Beer-Lambert ink optical density.
 
@@ -484,7 +485,10 @@ def apply_physical_ink_witness_gaps(
     - Calibrates per-sample `confidence` smoothly downward on faint/partially occluded ink
       so `uncertainty-500hz.csv` flags uncertain regions honestly.
     """
-    ink_od, bl_info = compute_beer_lambert_ink_od(orig_rgb)
+    if precomputed_ink_od is not None:
+        ink_od, bl_info = precomputed_ink_od
+    else:
+        ink_od, bl_info = compute_beer_lambert_ink_od(orig_rgb)
     h, w = ink_od.shape
 
     # Precompute morphological max envelope over (±vertical_radius_px, ±horizontal_radius_px)

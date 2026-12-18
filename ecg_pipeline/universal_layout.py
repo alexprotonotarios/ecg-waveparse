@@ -395,13 +395,37 @@ def _detect_lead_labels_ocr(
         cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
     ]
     stage1_obs: list[dict[str, Any]] = []
-    for bgr_im in bgr_variants:
-        for runner in ocr_runners:
-            try:
-                out = runner(bgr_im)
-                stage1_obs.extend(out.get("observations") or [])
-            except Exception:
-                continue
+    if len(ocr_runners) > 1:
+        # Run independent Apple Vision osascript subprocesses in parallel while main thread runs RapidOCR,
+        # preserving exact original deterministic (variant, runner) observation order.
+        from concurrent.futures import ThreadPoolExecutor
+
+        vision_futs: list[Any] = []
+        rapid_outs: list[list[dict[str, Any]]] = []
+        with ThreadPoolExecutor(max_workers=len(bgr_variants)) as pool:
+            for bgr_im in bgr_variants:
+                vision_futs.append(pool.submit(read_local_text, bgr_im))
+            for bgr_im in bgr_variants:
+                try:
+                    out_r = _rapidocr_ocr_runner(bgr_im)
+                    rapid_outs.append(list(out_r.get("observations") or []))
+                except Exception:
+                    rapid_outs.append([])
+            for r_obs, v_fut in zip(rapid_outs, vision_futs):
+                stage1_obs.extend(r_obs)
+                try:
+                    out_v = v_fut.result()
+                    stage1_obs.extend(out_v.get("observations") or [])
+                except Exception:
+                    continue
+    else:
+        for bgr_im in bgr_variants:
+            for runner in ocr_runners:
+                try:
+                    out = runner(bgr_im)
+                    stage1_obs.extend(out.get("observations") or [])
+                except Exception:
+                    continue
     _collect_ocr_lead_hits(
         stage1_obs,
         x_off=0.0,
@@ -419,15 +443,37 @@ def _detect_lead_labels_ocr(
     # Stage 2 (Color-agnostic grid-cancelled full-page pass for green/blue/olive/B&W/moiré/crumpled sheets)
     clean_rgb = _clean_grid_for_ocr(rgb, px_mm)
     clean_txt = _isolate_text_from_clean(clean_rgb, px_mm)
+    stage2_bgrs = [cv2.cvtColor(var_rgb, cv2.COLOR_RGB2BGR) for var_rgb in (clean_txt, clean_rgb)]
     stage2_obs: list[dict[str, Any]] = []
-    for var_rgb in (clean_txt, clean_rgb):
-        bgr_im = cv2.cvtColor(var_rgb, cv2.COLOR_RGB2BGR)
-        for runner in ocr_runners:
-            try:
-                out = runner(bgr_im)
-                stage2_obs.extend(out.get("observations") or [])
-            except Exception:
-                continue
+    if len(ocr_runners) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        vision_futs_2: list[Any] = []
+        rapid_outs_2: list[list[dict[str, Any]]] = []
+        with ThreadPoolExecutor(max_workers=len(stage2_bgrs)) as pool:
+            for bgr_im in stage2_bgrs:
+                vision_futs_2.append(pool.submit(read_local_text, bgr_im))
+            for bgr_im in stage2_bgrs:
+                try:
+                    out_r = _rapidocr_ocr_runner(bgr_im)
+                    rapid_outs_2.append(list(out_r.get("observations") or []))
+                except Exception:
+                    rapid_outs_2.append([])
+            for r_obs, v_fut in zip(rapid_outs_2, vision_futs_2):
+                stage2_obs.extend(r_obs)
+                try:
+                    out_v = v_fut.result()
+                    stage2_obs.extend(out_v.get("observations") or [])
+                except Exception:
+                    continue
+    else:
+        for bgr_im in stage2_bgrs:
+            for runner in ocr_runners:
+                try:
+                    out = runner(bgr_im)
+                    stage2_obs.extend(out.get("observations") or [])
+                except Exception:
+                    continue
     _collect_ocr_lead_hits(
         stage2_obs,
         x_off=0.0,

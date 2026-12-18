@@ -35,9 +35,17 @@ API with no cloud upload during digitization.
   `.dat`), structured JSON (`downstream-ecg.json`), source overlay PNG, clean
   ECG-paper render PNG, and provenance metadata.
 
-## Accuracy and evaluation (`v0.6.0`)
+## Accuracy and evaluation (`v0.6.0` / `v0.6.1`)
 
-`v0.6.0` upgrades the entire MIT clean-room stack from `v0.5.0`'s 2-stage
+`v0.6.1` adds strictly zero-accuracy-sacrifice inference speedups (~15–17%
+faster end-to-end on Apple Silicon MPS via native `F.grid_sample` inference
+warps, cached tall-QRS 1D refinement rescue, shared 2-backbone crops/NCC/ink-OD,
+skipped training-only auxiliary heads, branchless Pass-2 warps without GPU→CPU
+syncs, and concurrent deterministic macOS OCR) while reusing the exact same
+frozen `v0.6.0` MIT model weights and runtime environment (`waveparse-0.6.0-mit`;
+no model re-download required when upgrading from `v0.6.0`).
+
+`v0.6.0` upgraded the entire MIT clean-room stack from `v0.5.0`'s 2-stage
 `RectV4 + GFv6d` pipeline to the 3-stage `RectV5 + GridAlignerV10.1 + GFv7.1`
 architecture (with opt-in `--quality flagship` dual-backbone decoding and
 fail-closed automatic-interpretation refusal fields), raising strict real-sheet
@@ -128,8 +136,9 @@ layouts outside the standard `3×4+1r` grid (`CoaT+VGG19` is hardcoded to
 
 - CPython **3.12.9** and Node.js **22.22.2** (both are required).
 - Apple Silicon macOS (`darwin-arm64`) or Linux x86-64 (`linux-x64`) with
-  glibc 2.28 or newer (`v0.6.0` packages and real local inference were verified
-  on both Apple Silicon macOS and Linux x86-64).
+  glibc 2.28 or newer (`v0.6.1` packages and real local inference were verified
+  on Apple Silicon macOS; Linux x86-64 uses the unchanged `v0.6.0` locked
+  dependencies and model weights verified live in `v0.6.0`).
 - At least **20 GB of free disk space** (preserved during setup and runtime writes).
 - Internet access for initial runtime setup (downloads the pinned Python
   environment, the `~344.7 MB` default MIT clean-room weights—or `~559.2 MB`
@@ -155,7 +164,7 @@ Python, in a virtual environment:
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install ./ecg_waveparse-0.6.0-py3-none-any.whl
+python -m pip install ./ecg_waveparse-0.6.1-py3-none-any.whl
 python -m ecg_waveparse setup
 python -m ecg_waveparse doctor --workspace-dir ./ecg-results
 python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
@@ -173,7 +182,7 @@ python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
 JavaScript / TypeScript, from your application directory:
 
 ```sh
-npm install ./ecg-waveparse-0.6.0.tgz
+npm install ./ecg-waveparse-0.6.1.tgz
 npx --no-install ecg-waveparse setup --python /path/to/python3.12
 npx --no-install ecg-waveparse doctor --python /path/to/python3.12 --workspace-dir ./ecg-results
 npx --no-install ecg-waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
@@ -291,11 +300,11 @@ For example, install the newly built wheel from the checkout root into the activ
 virtual environment:
 
 ```sh
-python -m pip install ./dist/ecg_waveparse-0.6.0-py3-none-any.whl
+python -m pip install ./dist/ecg_waveparse-0.6.1-py3-none-any.whl
 ```
 
 For a separate JavaScript application, install the archive at
-`/absolute/path/to/checkout/dist/ecg-waveparse-0.6.0.tgz`. Then run the setup,
+`/absolute/path/to/checkout/dist/ecg-waveparse-0.6.1.tgz`. Then run the setup,
 doctor and digitize commands in [Install and run](#install-and-run).
 Building packages does not download the inference models. To verify the built packages, run
 `WAVEPARSE_PYTHON=python corepack pnpm waveparse:verify`.

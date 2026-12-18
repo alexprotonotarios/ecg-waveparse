@@ -486,18 +486,16 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
                 dx_c_for_p2 = torch.where(aug_m, dx_pert, dx_coarse_mm)
 
         # ---- Single detached warp of raw full-res RGB into Pass-2 unwrapped linear basin ----
+        # Unconditional tensor masking avoids GPU->CPU sync stalls and torch.compile graph breaks.
         with torch.no_grad():
-            if float(hg.max()) > 0.5:
-                dx_c_rgb = F.interpolate(dx_c_for_p2.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
-                    float(w_in) / sx_mm
-                )
-                dy_c_rgb = F.interpolate(dy_coarse_mm.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
-                    float(h_in) / sy_mm
-                )
-                rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
-                rgb_al = (hg * rgb_al + (1.0 - hg) * rgb.float()).to(dtype)
-            else:
-                rgb_al = rgb
+            dx_c_rgb = F.interpolate(dx_c_for_p2.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
+                float(w_in) / sx_mm
+            )
+            dy_c_rgb = F.interpolate(dy_coarse_mm.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
+                float(h_in) / sy_mm
+            )
+            rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
+            rgb_al = (hg * rgb_al + (1.0 - hg) * rgb.float()).to(dtype)
 
         # ---- Pass 2 (ZERO Pass-1 features passed in!) ----
         p2 = self._run_pass2_v10(rgb_al, ref5, ref1, ref_div, hg, (oh_f, ow_f), sx_mm, sy_mm)

@@ -1689,6 +1689,7 @@ class CleanRoomLeadDecoder:
         ref_grids_dual: list[tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None,
         crop_x_starts_px: list[float] | None = None,
         crop_y_bases_px: list[float] | None = None,
+        ncc_cache: dict[tuple[int, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
     ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Decode a batch of RGB crops -> list of (sig_1250_uv, conf_1250, y_sub_active_px)."""
         H, W, L, pad = self.crop_h, self.crop_w, self.active_w, self.pad_x
@@ -1783,21 +1784,72 @@ class CleanRoomLeadDecoder:
             else:
                 per_crop_bounds = [(y_min_ok, y_max_ok)] * len(chunk)
 
+            supports_v6_v7_fast = bool(self.is_gridformer_v7 or self.is_gridformer_v6)
+            use_fast_rescue = bool(supports_v6_v7_fast and self.enable_tall_qrs_rescue and self.has_refine_1d)
+            cache_dtype = torch.bfloat16 if self.device.type in ("mps", "cuda") else torch.float32
+
+            def _get_or_compute_ncc(x_in: torch.Tensor, is_flipped: bool) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
+                if (not supports_v6_v7_fast) or (ncc_cache is None) or (not hasattr(self.model, "grid_tokenizer")):
+                    return None
+                ckey = (i0, is_flipped)
+                cached = ncc_cache.get(ckey)
+                if cached is not None:
+                    return cached
+                rgb_n = x_in[:, :3]
+                r5_n = x_in[:, 5:6] if x_in.shape[1] >= 6 else torch.zeros_like(x_in[:, 0:1])
+                r1_n = x_in[:, 6:7] if x_in.shape[1] >= 7 else torch.zeros_like(x_in[:, 0:1])
+                rd_n = x_in[:, 7:8] if x_in.shape[1] >= 8 else torch.zeros_like(x_in[:, 0:1])
+                raw_n, div_n, hg_n = self.model.grid_tokenizer.compute_raw_ncc(rgb_n, r5_n, r1_n, rd_n)
+                ncc_cache[ckey] = (
+                    raw_n.to(device="cpu", dtype=cache_dtype),
+                    div_n.to(device="cpu", dtype=cache_dtype),
+                    hg_n.to(device="cpu", dtype=torch.float32),
+                )
+                return (raw_n, div_n, hg_n)
+
+            rescue_orig_ctx: dict[str, torch.Tensor] | None = None
+            rescue_flip_ctx: dict[str, torch.Tensor] | None = None
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type in ("mps", "cuda"))):
+                fwd_extra: dict[str, Any] = {}
+                if supports_v6_v7_fast:
+                    fwd_extra["include_aux"] = False
+                    if use_fast_rescue:
+                        fwd_extra["return_refine_features"] = True
+                    pre_ncc = _get_or_compute_ncc(x, False)
+                    if pre_ncc is not None:
+                        fwd_extra["precomputed_ncc"] = pre_ncc
                 if hm_mask_batch is not None:
-                    out = self.model(x, hm_mask=hm_mask_batch)
+                    out = self.model(x, hm_mask=hm_mask_batch, **fwd_extra)
                 else:
-                    out = self.model(x, y_min_ok=y_min_ok, y_max_ok=y_max_ok) if self.has_refine_1d else self.model(x)
+                    out = self.model(x, y_min_ok=y_min_ok, y_max_ok=y_max_ok, **fwd_extra) if self.has_refine_1d else self.model(x, **fwd_extra)
                 hm_t = out["heatmap_logits"].squeeze(1).float()
                 vis_t = torch.sigmoid(out["visibility_logits"].squeeze(1).float())
                 yref_t = out["y_refined"].float() if self.has_refine_1d else None
+                if use_fast_rescue and "d0" in out:
+                    rescue_orig_ctx = {
+                        "d0": out["d0"],
+                        "hm": out["heatmap_logits"],
+                        "ref_div_col": out["ref_div_col"],
+                    }
+                    if "ref5_col" in out:
+                        rescue_orig_ctx["ref5_col"] = out["ref5_col"]
+                    if "ref1_col" in out:
+                        rescue_orig_ctx["ref1_col"] = out["ref1_col"]
                 del out
                 if self.use_flip_tta:
                     xf = torch.flip(x, dims=[-1])
+                    fwd_extra_f: dict[str, Any] = {}
+                    if supports_v6_v7_fast:
+                        fwd_extra_f["include_aux"] = False
+                        if use_fast_rescue:
+                            fwd_extra_f["return_refine_features"] = True
+                        pre_ncc_f = _get_or_compute_ncc(xf, True)
+                        if pre_ncc_f is not None:
+                            fwd_extra_f["precomputed_ncc"] = pre_ncc_f
                     if hm_mask_batch is not None:
-                        out_f = self.model(xf, hm_mask=torch.flip(hm_mask_batch, dims=[-1]))
+                        out_f = self.model(xf, hm_mask=torch.flip(hm_mask_batch, dims=[-1]), **fwd_extra_f)
                     else:
-                        out_f = self.model(xf, y_min_ok=y_min_ok, y_max_ok=y_max_ok) if self.has_refine_1d else self.model(xf)
+                        out_f = self.model(xf, y_min_ok=y_min_ok, y_max_ok=y_max_ok, **fwd_extra_f) if self.has_refine_1d else self.model(xf, **fwd_extra_f)
                     del xf
                     hm_f = torch.flip(out_f["heatmap_logits"].squeeze(1).float(), dims=[-1])
                     vis_f = torch.flip(torch.sigmoid(out_f["visibility_logits"].squeeze(1).float()), dims=[-1])
@@ -1805,6 +1857,16 @@ class CleanRoomLeadDecoder:
                     vis_t = 0.5 * (vis_t + vis_f)
                     if self.has_refine_1d and yref_t is not None:
                         yref_t = 0.5 * (yref_t + torch.flip(out_f["y_refined"].float(), dims=[-1]))
+                    if use_fast_rescue and "d0" in out_f:
+                        rescue_flip_ctx = {
+                            "d0": out_f["d0"],
+                            "hm": out_f["heatmap_logits"],
+                            "ref_div_col": out_f["ref_div_col"],
+                        }
+                        if "ref5_col" in out_f:
+                            rescue_flip_ctx["ref5_col"] = out_f["ref5_col"]
+                        if "ref1_col" in out_f:
+                            rescue_flip_ctx["ref1_col"] = out_f["ref1_col"]
                     del out_f, hm_f, vis_f
             hm_logits = hm_t.cpu().numpy()  # (B, H, W)
             vis_probs = vis_t.cpu().numpy()  # (B, W)
@@ -1873,23 +1935,48 @@ class CleanRoomLeadDecoder:
                             if rescued_top.any() and y_min_b > 0:
                                 hm_mask_u_np[0, :y_min_b, roi_offset + np.flatnonzero(rescued_top)] = True
                             hm_mask_t = torch.from_numpy(hm_mask_u_np).to(self.device)
-                            # Always clone single-crop slice to avoid non-zero storage_offset bugs on Apple MPS.
-                            xb = x[b : b + 1].contiguous().clone()
                             with torch.autocast(
                                 self.device.type,
                                 dtype=torch.bfloat16,
                                 enabled=(self.device.type in ("mps", "cuda")),
                             ):
-                                out_u = self.model(xb, y_min_ok=y_min_b, y_max_ok=y_max_b, hm_mask=hm_mask_t)
-                                yr_u = out_u["y_refined"].float()
-                                if self.use_flip_tta:
-                                    out_uf = self.model(
-                                        torch.flip(xb, dims=[-1]),
-                                        y_min_ok=y_min_b,
-                                        y_max_ok=y_max_b,
-                                        hm_mask=torch.flip(hm_mask_t, dims=[-1]),
-                                    )
-                                    yr_u = 0.5 * (yr_u + torch.flip(out_uf["y_refined"].float(), dims=[-1]))
+                                if rescue_orig_ctx is not None and (not self.use_flip_tta or rescue_flip_ctx is not None):
+                                    # Fast exact rescue: d0 & heatmap_logits are invariant to hm_mask, so re-run ONLY refine_from_features!
+                                    def _run_cached_refine(ctx: dict[str, torch.Tensor], mask_t: torch.Tensor) -> torch.Tensor:
+                                        rkw: dict[str, Any] = {
+                                            "y_min_ok": y_min_b,
+                                            "y_max_ok": y_max_b,
+                                            "hm_mask": mask_t,
+                                        }
+                                        if "ref5_col" in ctx:
+                                            rkw["ref5_col"] = ctx["ref5_col"][b : b + 1].contiguous().clone()
+                                        if "ref1_col" in ctx:
+                                            rkw["ref1_col"] = ctx["ref1_col"][b : b + 1].contiguous().clone()
+                                        _, y_r = self.model.refine_from_features(
+                                            ctx["d0"][b : b + 1].contiguous().clone(),
+                                            ctx["hm"][b : b + 1].contiguous().clone(),
+                                            ctx["ref_div_col"][b : b + 1].contiguous().clone(),
+                                            **rkw,
+                                        )
+                                        return y_r.float()
+
+                                    yr_u = _run_cached_refine(rescue_orig_ctx, hm_mask_t)
+                                    if self.use_flip_tta and rescue_flip_ctx is not None:
+                                        yr_uf = _run_cached_refine(rescue_flip_ctx, torch.flip(hm_mask_t, dims=[-1]))
+                                        yr_u = 0.5 * (yr_u + torch.flip(yr_uf, dims=[-1]))
+                                else:
+                                    # Always clone single-crop slice to avoid non-zero storage_offset bugs on Apple MPS.
+                                    xb = x[b : b + 1].contiguous().clone()
+                                    out_u = self.model(xb, y_min_ok=y_min_b, y_max_ok=y_max_b, hm_mask=hm_mask_t)
+                                    yr_u = out_u["y_refined"].float()
+                                    if self.use_flip_tta:
+                                        out_uf = self.model(
+                                            torch.flip(xb, dims=[-1]),
+                                            y_min_ok=y_min_b,
+                                            y_max_ok=y_max_b,
+                                            hm_mask=torch.flip(hm_mask_t, dims=[-1]),
+                                        )
+                                        yr_u = 0.5 * (yr_u + torch.flip(out_uf["y_refined"].float(), dims=[-1]))
                             y_cand = yr_u[0, roi_offset : roi_offset + roi_len].cpu().numpy().astype(np.float64)
                             y_sub_new = np.where(rescued_cols, y_cand, y_sub)
                             if self.enable_extremum_preservation:
@@ -1975,6 +2062,7 @@ class CleanRoomLeadDecoder:
                     y_sub_out = y_sub
 
                 results.append((sig_1250, conf_1250, y_sub_out))
+            del rescue_orig_ctx, rescue_flip_ctx
         return results
 
 
@@ -3860,6 +3948,7 @@ class WaveParseCleanRoomDigitizer:
         disable_decoder_s4_shift: bool = False,
         decoder_use_flip_tta: bool | None = None,
         secondary_decoder_use_flip_tta: bool | None = None,
+        decoder_batch_size: int | None = None,
         quality: str | None = None,
     ) -> None:
         if quality is not None:
@@ -3890,9 +3979,11 @@ class WaveParseCleanRoomDigitizer:
             if page_grid_refiner_weights is not None
             else None
         )
+        dec_bs = 4 if decoder_batch_size is None else max(1, int(decoder_batch_size))
         self.decoder = CleanRoomLeadDecoder(
             decoder_weights,
             device=device,
+            batch_size=dec_bs,
             use_flip_tta=decoder_use_flip_tta,
             enable_extremum_preservation=enable_extremum_preservation,
         )
@@ -3900,6 +3991,7 @@ class WaveParseCleanRoomDigitizer:
             CleanRoomLeadDecoder(
                 secondary_decoder_weights,
                 device=device,
+                batch_size=dec_bs,
                 use_flip_tta=secondary_decoder_use_flip_tta,
                 enable_extremum_preservation=enable_extremum_preservation,
             )
@@ -4377,6 +4469,50 @@ class WaveParseCleanRoomDigitizer:
                 fr_span_y_mm = span_y_page_px / px_y_f
 
         eff_fs = 500.0 * (paper_speed_mm_s / 25.0)
+        # Share bit-exact precomputed crops, GridShiftTokenizerV6 NCC maps, and Beer-Lambert OD map across
+        # both backbones in 2-backbone flagship mode whenever their crop/tokenizer geometry matches.
+        shared_crops_cache: dict[str, Any] | None = None
+        shared_ncc_cache: dict[tuple[int, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None
+        shared_ink_od: tuple[np.ndarray, dict[str, Any]] | None = None
+        if self.secondary_decoder is not None:
+            d1, d2 = self.decoder, self.secondary_decoder
+            if self.enable_ink_witness_gaps:
+                from ecg_pipeline.cleanroom.calibration_and_gaps import compute_beer_lambert_ink_od
+
+                shared_ink_od = compute_beer_lambert_ink_od(rgb if use_direct_orig else work_rgb)
+            same_crop_geom = (
+                (not bool(getattr(d1, "is_page_gridformer_v1", False)))
+                and (not bool(getattr(d2, "is_page_gridformer_v1", False)))
+                and d1.crop_h == d2.crop_h
+                and d1.crop_w == d2.crop_w
+                and d1.active_w == d2.active_w
+                and d1.pad_x == d2.pad_x
+                and abs(float(getattr(d1, "span_x_mm", 0.0)) - float(getattr(d2, "span_x_mm", 0.0))) < 1e-6
+                and abs(float(getattr(d1, "span_y_mm", 80.0)) - float(getattr(d2, "span_y_mm", 80.0))) < 1e-6
+                and bool(getattr(d1, "is_gridformer_v3", False)) == bool(getattr(d2, "is_gridformer_v3", False))
+                and bool(getattr(d1, "use_v7b_prealign", False)) == bool(getattr(d2, "use_v7b_prealign", False))
+                and bool(getattr(d1, "is_grid_ref_v8", False)) == bool(getattr(d2, "is_grid_ref_v8", False))
+                and bool(getattr(d1, "is_grid_locked", False)) == bool(getattr(d2, "is_grid_locked", False))
+            )
+            if same_crop_geom:
+                shared_crops_cache = {}
+                t1 = getattr(d1.model, "grid_tokenizer", None)
+                t2 = getattr(d2.model, "grid_tokenizer", None)
+                if (
+                    (d1.is_gridformer_v7 or d1.is_gridformer_v6)
+                    and (d2.is_gridformer_v7 or d2.is_gridformer_v6)
+                    and t1 is not None
+                    and t2 is not None
+                    and hasattr(t1, "compute_raw_ncc")
+                    and hasattr(t2, "compute_raw_ncc")
+                    and d1.batch_size == d2.batch_size
+                    and d1.use_flip_tta == d2.use_flip_tta
+                    and d1.in_chans == d2.in_chans
+                    and (t1.rx_c, t1.rx_m, t1.rx_f5, t1.rx_f1, t1.ry_c)
+                    == (t2.rx_c, t2.rx_m, t2.rx_f5, t2.rx_f1, t2.ry_c)
+                ):
+                    shared_ncc_cache = {}
+
         leads_uv, confidence, orig_xy, short_ii_uv, ink_witness_info, em_telemetry = self._decode_and_assemble_for_decoder(
             self.decoder,
             rgb=rgb,
@@ -4398,6 +4534,9 @@ class WaveParseCleanRoomDigitizer:
             gain_mm_mv=gain_mm_mv,
             row_step_mm=row_step_mm,
             div_flags=div_flags,
+            prepared_crops_cache=shared_crops_cache,
+            ncc_cache=shared_ncc_cache,
+            precomputed_ink_od=shared_ink_od,
         )
         tall_rescued_leads: set[str] = set(getattr(self, "_last_tall_rescued_leads", []))
 
@@ -4426,7 +4565,14 @@ class WaveParseCleanRoomDigitizer:
                 gain_mm_mv=gain_mm_mv,
                 row_step_mm=row_step_mm,
                 div_flags=div_flags,
+                prepared_crops_cache=shared_crops_cache,
+                ncc_cache=shared_ncc_cache,
+                precomputed_ink_od=shared_ink_od,
             )
+            if shared_ncc_cache is not None:
+                shared_ncc_cache.clear()
+            if shared_crops_cache is not None:
+                shared_crops_cache.clear()
             tall_rescued_leads.update(getattr(self, "_last_tall_rescued_leads", []))
             leads_uv, disagreement_uv = combine_two_decoder_ensemble_uv(leads_uv, leads_b)
             for ld in ALL_12_LEADS:
@@ -4538,6 +4684,9 @@ class WaveParseCleanRoomDigitizer:
         align_span_x_mm: float = 64.0,
         align_xlefts_mm: list[float] | None = None,
         align_ytops_mm: list[float] | None = None,
+        prepared_crops_cache: dict[str, Any] | None = None,
+        ncc_cache: dict[tuple[int, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
+        precomputed_ink_od: tuple[np.ndarray, dict[str, Any]] | None = None,
     ) -> tuple[
         dict[str, np.ndarray],
         dict[str, np.ndarray],
@@ -4563,200 +4712,216 @@ class WaveParseCleanRoomDigitizer:
         span_x_mm = float(getattr(decoder, "span_x_mm", 62.5 * (W / L))) if is_gf3 else 62.5 * (W / L)
         span_y_mm = float(getattr(decoder, "span_y_mm", 80.0))  # 80.0 mm (V1/V2/GF3) or 76.8 mm (V3/ConvNeXt)
         pad_x_mm = (span_x_mm - 62.5) / 2.0  # 0.75 mm (V2) or 3.75 mm (GF3)
-        zero_ref_grid = np.zeros((H, W), dtype=np.float32)
-        gf3_ref5_zero: np.ndarray | None = None
-        gf3_ref1_zero: np.ndarray | None = None
-        if is_gf3 and global_phase is not None:
-            gf3_ref5_zero, gf3_ref1_zero = make_ref_grid_dual_channels(
-                H, W, 0.0, 0.0, span_x_mm=span_x_mm, span_y_mm=span_y_mm
+        if prepared_crops_cache is not None and "crops_rgb" in prepared_crops_cache:
+            crops_rgb = prepared_crops_cache["crops_rgb"]
+            crops_ref_grid = prepared_crops_cache["crops_ref_grid"]
+            crops_ref_dual = prepared_crops_cache["crops_ref_dual"]
+            crop_x_starts_px = prepared_crops_cache["crop_x_starts_px"]
+            crop_y_bases_px = prepared_crops_cache["crop_y_bases_px"]
+            crop_meta = prepared_crops_cache["crop_meta"]
+        else:
+            zero_ref_grid = np.zeros((H, W), dtype=np.float32)
+            gf3_ref5_zero: np.ndarray | None = None
+            gf3_ref1_zero: np.ndarray | None = None
+            if is_gf3 and global_phase is not None:
+                gf3_ref5_zero, gf3_ref1_zero = make_ref_grid_dual_channels(
+                    H, W, 0.0, 0.0, span_x_mm=span_x_mm, span_y_mm=span_y_mm
+                )
+            gp_mm_tuple = (
+                (float(global_phase[0]) / float(det.px_per_mm_x), float(global_phase[1]) / float(det.px_per_mm_y))
+                if global_phase is not None
+                else None
             )
-        gp_mm_tuple = (
-            (float(global_phase[0]) / float(det.px_per_mm_x), float(global_phase[1]) / float(det.px_per_mm_y))
-            if global_phase is not None
-            else None
-        )
 
-        crops_rgb: list[np.ndarray] = []
-        crops_ref_grid: list[np.ndarray] = []
-        crops_ref_dual: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-        crop_x_starts_px: list[float] = []
-        crop_y_bases_px: list[float] = []
-        crop_meta: list[tuple[int, int, np.ndarray, np.ndarray, float]] = []
-        for idx_c, (p_idx, k, x0_px) in enumerate(chunk_specs):
-            p = det.panels[p_idx]
-            if is_gf3:
-                x0_eff_mm = (x0_px / float(det.px_per_mm_x)) + self.time_origin_offset_mm
-                y_base_mm = p.y_baseline_px / float(det.px_per_mm_y)
-                c_xl_mm, c_yt_mm, x_start_c, y_base_c, has_g_c = compute_zero_phase_crop_window(
-                    x0_eff_mm,
-                    y_base_mm,
-                    gp_mm_tuple,
-                    span_x_mm=span_x_mm,
-                    span_y_mm=span_y_mm,
-                    active_mm=62.5,
-                    px_per_mm_x=float(W) / span_x_mm,
-                    px_per_mm_y=float(H) / span_y_mm,
-                )
-                x_left_px = c_xl_mm * float(det.px_per_mm_x)
-                y_top_px = c_yt_mm * float(det.px_per_mm_y)
-                crop_x_starts_px.append(x_start_c)
-                crop_y_bases_px.append(y_base_c)
-            else:
-                x_left_px = x0_px - pad_x_mm * det.px_per_mm_x
-                y_top_px = p.y_baseline_px - (span_y_mm / 2.0) * det.px_per_mm_y
-                x_start_c = float(pad)
-                y_base_c = float(H) / 2.0
-                has_g_c = global_phase is not None
-            xs = x_left_px + (np.arange(W, dtype=np.float64) + 0.5) * (span_x_mm * det.px_per_mm_x / W)
-            ys = y_top_px + (np.arange(H, dtype=np.float64) + 0.5) * (span_y_mm * det.px_per_mm_y / H)
-            map_x = np.broadcast_to(xs[None, :], (H, W)).astype(np.float32)
-            map_y = np.broadcast_to(ys[:, None], (H, W)).astype(np.float32)
-            dx_fr_mm_crop: np.ndarray | None = None
-            if (not is_gf3) and fr_dx_page_mm is not None:
-                h8_f, w8_f = fr_dx_page_mm.shape[:2]
-                u8 = ((xs / float(det.px_per_mm_x) - fr_x_left_mm) / self.fullrow_timing.SPAN_X_MM) * float(w8_f) - 0.5
-                v8 = ((ys / float(det.px_per_mm_y) - fr_y_top_mm) / fr_span_y_mm) * float(h8_f) - 0.5
-                dx_fr_mm_crop = cv2.remap(
-                    fr_dx_page_mm,
-                    np.broadcast_to(u8[None, :], (H, W)).astype(np.float32),
-                    np.broadcast_to(v8[:, None], (H, W)).astype(np.float32),
-                    interpolation=cv2.INTER_LINEAR,
-                    borderMode=cv2.BORDER_REPLICATE,
-                )
-            if is_gf3 and gf3_use_v7b and align_disps is not None:
-                dx_mm_a, dy_mm_a, gp_a = align_disps[idx_c]
-                if gp_a >= 0.45 and align_xlefts_mm is not None and align_ytops_mm is not None:
-                    Ha_a, Wa_a = dx_mm_a.shape[:2]
-                    x_dec_mm = xs / float(det.px_per_mm_x)
-                    y_dec_mm = ys / float(det.px_per_mm_y)
-                    u_a = np.broadcast_to(
-                        (((x_dec_mm - float(align_xlefts_mm[idx_c])) * (float(Wa_a) / float(align_span_x_mm))) - 0.5)[None, :],
-                        (H, W),
-                    ).astype(np.float32)
-                    v_a = np.broadcast_to(
-                        (((y_dec_mm - float(align_ytops_mm[idx_c])) * (float(Ha_a) / float(align_span_y_mm))) - 0.5)[:, None],
-                        (H, W),
-                    ).astype(np.float32)
-                    dx_px = cv2.remap(dx_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_x)
-                    dy_px = cv2.remap(dy_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_y)
-                    map_x = (map_x + dx_px).astype(np.float32)
-                    map_y = (map_y + dy_px).astype(np.float32)
-            elif (not is_gf3) and align_disps is not None:
-                dx_mm_a, dy_mm_a, gp_a = align_disps[idx_c]
-                if gp_a >= 0.45:
-                    if dx_fr_mm_crop is not None:
-                        # Exact 2nd-order composition: sample v2_PAGE (dx_a, dy_a) at (x + dx_fr_mm)!
+            crops_rgb = []
+            crops_ref_grid = []
+            crops_ref_dual = []
+            crop_x_starts_px = []
+            crop_y_bases_px = []
+            crop_meta = []
+            for idx_c, (p_idx, k, x0_px) in enumerate(chunk_specs):
+                p = det.panels[p_idx]
+                if is_gf3:
+                    x0_eff_mm = (x0_px / float(det.px_per_mm_x)) + self.time_origin_offset_mm
+                    y_base_mm = p.y_baseline_px / float(det.px_per_mm_y)
+                    c_xl_mm, c_yt_mm, x_start_c, y_base_c, has_g_c = compute_zero_phase_crop_window(
+                        x0_eff_mm,
+                        y_base_mm,
+                        gp_mm_tuple,
+                        span_x_mm=span_x_mm,
+                        span_y_mm=span_y_mm,
+                        active_mm=62.5,
+                        px_per_mm_x=float(W) / span_x_mm,
+                        px_per_mm_y=float(H) / span_y_mm,
+                    )
+                    x_left_px = c_xl_mm * float(det.px_per_mm_x)
+                    y_top_px = c_yt_mm * float(det.px_per_mm_y)
+                    crop_x_starts_px.append(x_start_c)
+                    crop_y_bases_px.append(y_base_c)
+                else:
+                    x_left_px = x0_px - pad_x_mm * det.px_per_mm_x
+                    y_top_px = p.y_baseline_px - (span_y_mm / 2.0) * det.px_per_mm_y
+                    x_start_c = float(pad)
+                    y_base_c = float(H) / 2.0
+                    has_g_c = global_phase is not None
+                xs = x_left_px + (np.arange(W, dtype=np.float64) + 0.5) * (span_x_mm * det.px_per_mm_x / W)
+                ys = y_top_px + (np.arange(H, dtype=np.float64) + 0.5) * (span_y_mm * det.px_per_mm_y / H)
+                map_x = np.broadcast_to(xs[None, :], (H, W)).astype(np.float32)
+                map_y = np.broadcast_to(ys[:, None], (H, W)).astype(np.float32)
+                dx_fr_mm_crop: np.ndarray | None = None
+                if (not is_gf3) and fr_dx_page_mm is not None:
+                    h8_f, w8_f = fr_dx_page_mm.shape[:2]
+                    u8 = ((xs / float(det.px_per_mm_x) - fr_x_left_mm) / self.fullrow_timing.SPAN_X_MM) * float(w8_f) - 0.5
+                    v8 = ((ys / float(det.px_per_mm_y) - fr_y_top_mm) / fr_span_y_mm) * float(h8_f) - 0.5
+                    dx_fr_mm_crop = cv2.remap(
+                        fr_dx_page_mm,
+                        np.broadcast_to(u8[None, :], (H, W)).astype(np.float32),
+                        np.broadcast_to(v8[:, None], (H, W)).astype(np.float32),
+                        interpolation=cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE,
+                    )
+                if is_gf3 and gf3_use_v7b and align_disps is not None:
+                    dx_mm_a, dy_mm_a, gp_a = align_disps[idx_c]
+                    if gp_a >= 0.45 and align_xlefts_mm is not None and align_ytops_mm is not None:
                         Ha_a, Wa_a = dx_mm_a.shape[:2]
-                        u_a = ((np.arange(W, dtype=np.float32)[None, :] + 0.5) * (float(Wa_a) / float(W)) + dx_fr_mm_crop * (float(Wa_a) / span_x_mm) - 0.5).astype(np.float32)
-                        v_a = np.broadcast_to(((np.arange(H, dtype=np.float32) + 0.5) * (float(Ha_a) / float(H)) - 0.5)[:, None], (H, W)).astype(np.float32)
-                        dx_v2_px = cv2.remap(dx_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_x)
-                        dy_v2_px = cv2.remap(dy_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_y)
-                        map_x = (map_x + dx_fr_mm_crop * float(det.px_per_mm_x) + dx_v2_px).astype(np.float32)
-                        map_y = (map_y + dy_v2_px).astype(np.float32)
-                    else:
-                        if abs(align_span_x_mm - span_x_mm) < 1e-4 and abs(align_span_y_mm - span_y_mm) < 1e-4:
-                            dx_px = cv2.resize(dx_mm_a, (W, H), interpolation=cv2.INTER_LINEAR) * float(det.px_per_mm_x)
-                            dy_px = cv2.resize(dy_mm_a, (W, H), interpolation=cv2.INTER_LINEAR) * float(det.px_per_mm_y)
-                        else:
-                            # Exact centered physical mm slice when aligner span_x/y_mm (e.g. V9 80x80 mm) != decoder span_x/y_mm (e.g. V2e 64x80 mm)
-                            Ha_a, Wa_a = dx_mm_a.shape[:2]
-                            x_dec_mm = (np.arange(W, dtype=np.float32) + 0.5) * (span_x_mm / float(W))
-                            x_al_mm = x_dec_mm + 0.5 * (align_span_x_mm - span_x_mm)
-                            u_a = np.broadcast_to((x_al_mm * (float(Wa_a) / align_span_x_mm) - 0.5)[None, :], (H, W)).astype(np.float32)
-                            y_dec_mm = (np.arange(H, dtype=np.float32) + 0.5) * (span_y_mm / float(H))
-                            y_al_mm = y_dec_mm + 0.5 * (align_span_y_mm - span_y_mm)
-                            v_a = np.broadcast_to((y_al_mm * (float(Ha_a) / align_span_y_mm) - 0.5)[:, None], (H, W)).astype(np.float32)
-                            dx_px = cv2.remap(dx_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_x)
-                            dy_px = cv2.remap(dy_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_y)
+                        x_dec_mm = xs / float(det.px_per_mm_x)
+                        y_dec_mm = ys / float(det.px_per_mm_y)
+                        u_a = np.broadcast_to(
+                            (((x_dec_mm - float(align_xlefts_mm[idx_c])) * (float(Wa_a) / float(align_span_x_mm))) - 0.5)[None, :],
+                            (H, W),
+                        ).astype(np.float32)
+                        v_a = np.broadcast_to(
+                            (((y_dec_mm - float(align_ytops_mm[idx_c])) * (float(Ha_a) / float(align_span_y_mm))) - 0.5)[:, None],
+                            (H, W),
+                        ).astype(np.float32)
+                        dx_px = cv2.remap(dx_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_x)
+                        dy_px = cv2.remap(dy_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_y)
                         map_x = (map_x + dx_px).astype(np.float32)
                         map_y = (map_y + dy_px).astype(np.float32)
+                elif (not is_gf3) and align_disps is not None:
+                    dx_mm_a, dy_mm_a, gp_a = align_disps[idx_c]
+                    if gp_a >= 0.45:
+                        if dx_fr_mm_crop is not None:
+                            # Exact 2nd-order composition: sample v2_PAGE (dx_a, dy_a) at (x + dx_fr_mm)!
+                            Ha_a, Wa_a = dx_mm_a.shape[:2]
+                            u_a = ((np.arange(W, dtype=np.float32)[None, :] + 0.5) * (float(Wa_a) / float(W)) + dx_fr_mm_crop * (float(Wa_a) / span_x_mm) - 0.5).astype(np.float32)
+                            v_a = np.broadcast_to(((np.arange(H, dtype=np.float32) + 0.5) * (float(Ha_a) / float(H)) - 0.5)[:, None], (H, W)).astype(np.float32)
+                            dx_v2_px = cv2.remap(dx_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_x)
+                            dy_v2_px = cv2.remap(dy_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_y)
+                            map_x = (map_x + dx_fr_mm_crop * float(det.px_per_mm_x) + dx_v2_px).astype(np.float32)
+                            map_y = (map_y + dy_v2_px).astype(np.float32)
+                        else:
+                            if abs(align_span_x_mm - span_x_mm) < 1e-4 and abs(align_span_y_mm - span_y_mm) < 1e-4:
+                                dx_px = cv2.resize(dx_mm_a, (W, H), interpolation=cv2.INTER_LINEAR) * float(det.px_per_mm_x)
+                                dy_px = cv2.resize(dy_mm_a, (W, H), interpolation=cv2.INTER_LINEAR) * float(det.px_per_mm_y)
+                            else:
+                                # Exact centered physical mm slice when aligner span_x/y_mm (e.g. V9 80x80 mm) != decoder span_x/y_mm (e.g. V2e 64x80 mm)
+                                Ha_a, Wa_a = dx_mm_a.shape[:2]
+                                x_dec_mm = (np.arange(W, dtype=np.float32) + 0.5) * (span_x_mm / float(W))
+                                x_al_mm = x_dec_mm + 0.5 * (align_span_x_mm - span_x_mm)
+                                u_a = np.broadcast_to((x_al_mm * (float(Wa_a) / align_span_x_mm) - 0.5)[None, :], (H, W)).astype(np.float32)
+                                y_dec_mm = (np.arange(H, dtype=np.float32) + 0.5) * (span_y_mm / float(H))
+                                y_al_mm = y_dec_mm + 0.5 * (align_span_y_mm - span_y_mm)
+                                v_a = np.broadcast_to((y_al_mm * (float(Ha_a) / align_span_y_mm) - 0.5)[:, None], (H, W)).astype(np.float32)
+                                dx_px = cv2.remap(dx_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_x)
+                                dy_px = cv2.remap(dy_mm_a.astype(np.float32), u_a, v_a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) * float(det.px_per_mm_y)
+                            map_x = (map_x + dx_px).astype(np.float32)
+                            map_y = (map_y + dy_px).astype(np.float32)
+                    elif dx_fr_mm_crop is not None:
+                        map_x = (map_x + dx_fr_mm_crop * float(det.px_per_mm_x)).astype(np.float32)
                 elif dx_fr_mm_crop is not None:
                     map_x = (map_x + dx_fr_mm_crop * float(det.px_per_mm_x)).astype(np.float32)
-            elif dx_fr_mm_crop is not None:
-                map_x = (map_x + dx_fr_mm_crop * float(det.px_per_mm_x)).astype(np.float32)
-            if (not is_gf3) and self.time_origin_offset_mm != 0.0:
-                map_x = (map_x + self.time_origin_offset_mm * float(det.px_per_mm_x)).astype(np.float32)
-            if use_direct_orig and rect_res is not None and rect_res.rect_to_orig_x is not None and rect_res.rect_to_orig_y is not None:
-                # Compose crop grid (+ optional micro-alignment) -> untouched original coordinates in ONE smooth Lanczos remap!
-                orig_mx = cv2.remap(
-                    rect_res.rect_to_orig_x,
-                    map_x,
-                    map_y,
-                    interpolation=cv2.INTER_CUBIC,
-                    borderMode=cv2.BORDER_REPLICATE,
-                )
-                orig_my = cv2.remap(
-                    rect_res.rect_to_orig_y,
-                    map_x,
-                    map_y,
-                    interpolation=cv2.INTER_CUBIC,
-                    borderMode=cv2.BORDER_REPLICATE,
-                )
-                crop = cv2.remap(
-                    rgb,
-                    orig_mx,
-                    orig_my,
-                    interpolation=cv2.INTER_LANCZOS4,
-                    borderMode=cv2.BORDER_CONSTANT,
-                    borderValue=(255, 255, 255),
-                )
-                applied_mx, applied_my = orig_mx, orig_my
-            else:
-                crop = cv2.remap(
-                    work_rgb,
-                    map_x,
-                    map_y,
-                    interpolation=cv2.INTER_LANCZOS4,
-                    borderMode=cv2.BORDER_CONSTANT,
-                    borderValue=(255, 255, 255),
-                )
-                applied_mx, applied_my = map_x, map_y
-            crops_rgb.append(crop)
-            x_left_eff_px = x_left_px if is_gf3 else (x_left_px + self.time_origin_offset_mm * float(det.px_per_mm_x))
-            is_grid_ref_v8 = bool(getattr(decoder, "is_grid_ref_v8", False))
-            if is_gf3:
-                if has_g_c and gf3_ref5_zero is not None and gf3_ref1_zero is not None:
-                    r5, r1 = gf3_ref5_zero, gf3_ref1_zero
+                if (not is_gf3) and self.time_origin_offset_mm != 0.0:
+                    map_x = (map_x + self.time_origin_offset_mm * float(det.px_per_mm_x)).astype(np.float32)
+                if use_direct_orig and rect_res is not None and rect_res.rect_to_orig_x is not None and rect_res.rect_to_orig_y is not None:
+                    # Compose crop grid (+ optional micro-alignment) -> untouched original coordinates in ONE smooth Lanczos remap!
+                    orig_mx = cv2.remap(
+                        rect_res.rect_to_orig_x,
+                        map_x,
+                        map_y,
+                        interpolation=cv2.INTER_CUBIC,
+                        borderMode=cv2.BORDER_REPLICATE,
+                    )
+                    orig_my = cv2.remap(
+                        rect_res.rect_to_orig_y,
+                        map_x,
+                        map_y,
+                        interpolation=cv2.INTER_CUBIC,
+                        borderMode=cv2.BORDER_REPLICATE,
+                    )
+                    crop = cv2.remap(
+                        rgb,
+                        orig_mx,
+                        orig_my,
+                        interpolation=cv2.INTER_LANCZOS4,
+                        borderMode=cv2.BORDER_CONSTANT,
+                        borderValue=(255, 255, 255),
+                    )
+                    applied_mx, applied_my = orig_mx, orig_my
                 else:
-                    r5, r1 = zero_ref_grid, zero_ref_grid
-                h_ld, h_rd = div_flags[idx_c] if (div_flags is not None and idx_c < len(div_flags)) else (0.0, 0.0)
-                rdiv = _make_ref_div_at_x(
-                    H,
-                    W,
-                    h_ld,
-                    h_rd,
-                    x_start_c,
-                    x_start_c + float(L),
-                    y_base_c,
-                    px_per_mm_x=float(W) / span_x_mm,
-                    px_per_mm_y=float(H) / span_y_mm,
-                )
-                crops_ref_dual.append((r5, r1, rdiv))
-            elif is_grid_ref_v8:
-                if global_phase is not None:
-                    gx0_px, gy0_px = global_phase
-                    ph_x_mm = ((gx0_px - x_left_eff_px) / det.px_per_mm_x) % 5.0
-                    ph_y_mm = ((gy0_px - y_top_px) / det.px_per_mm_y) % 5.0
-                    r5, r1 = make_ref_grid_dual_channels(H, W, ph_x_mm, ph_y_mm, span_x_mm=span_x_mm, span_y_mm=span_y_mm)
-                else:
-                    r5, r1 = zero_ref_grid, zero_ref_grid
-                h_ld, h_rd = div_flags[idx_c] if (div_flags is not None and idx_c < len(div_flags)) else (0.0, 0.0)
-                rdiv = _make_ref_div_channel_v7(H, W, h_ld, h_rd, span_x_mm=span_x_mm, span_y_mm=span_y_mm, pad_x_mm=pad_x_mm)
-                crops_ref_dual.append((r5, r1, rdiv))
-            elif decoder.is_grid_locked:
-                if global_phase is not None:
-                    gx0_px, gy0_px = global_phase
-                    ph_x_mm = ((gx0_px - x_left_eff_px) / det.px_per_mm_x) % 5.0
-                    ph_y_mm = ((gy0_px - y_top_px) / det.px_per_mm_y) % 5.0
-                    crops_ref_grid.append(make_ref_grid_channel(H, W, ph_x_mm, ph_y_mm, span_x_mm=span_x_mm, span_y_mm=span_y_mm))
-                else:
-                    crops_ref_grid.append(zero_ref_grid)
-            crop_meta.append((p_idx, k, applied_mx, applied_my, x_start_c))
+                    crop = cv2.remap(
+                        work_rgb,
+                        map_x,
+                        map_y,
+                        interpolation=cv2.INTER_LANCZOS4,
+                        borderMode=cv2.BORDER_CONSTANT,
+                        borderValue=(255, 255, 255),
+                    )
+                    applied_mx, applied_my = map_x, map_y
+                crops_rgb.append(crop)
+                x_left_eff_px = x_left_px if is_gf3 else (x_left_px + self.time_origin_offset_mm * float(det.px_per_mm_x))
+                is_grid_ref_v8 = bool(getattr(decoder, "is_grid_ref_v8", False))
+                if is_gf3:
+                    if has_g_c and gf3_ref5_zero is not None and gf3_ref1_zero is not None:
+                        r5, r1 = gf3_ref5_zero, gf3_ref1_zero
+                    else:
+                        r5, r1 = zero_ref_grid, zero_ref_grid
+                    h_ld, h_rd = div_flags[idx_c] if (div_flags is not None and idx_c < len(div_flags)) else (0.0, 0.0)
+                    rdiv = _make_ref_div_at_x(
+                        H,
+                        W,
+                        h_ld,
+                        h_rd,
+                        x_start_c,
+                        x_start_c + float(L),
+                        y_base_c,
+                        px_per_mm_x=float(W) / span_x_mm,
+                        px_per_mm_y=float(H) / span_y_mm,
+                    )
+                    crops_ref_dual.append((r5, r1, rdiv))
+                elif is_grid_ref_v8:
+                    if global_phase is not None:
+                        gx0_px, gy0_px = global_phase
+                        ph_x_mm = ((gx0_px - x_left_eff_px) / det.px_per_mm_x) % 5.0
+                        ph_y_mm = ((gy0_px - y_top_px) / det.px_per_mm_y) % 5.0
+                        r5, r1 = make_ref_grid_dual_channels(H, W, ph_x_mm, ph_y_mm, span_x_mm=span_x_mm, span_y_mm=span_y_mm)
+                    else:
+                        r5, r1 = zero_ref_grid, zero_ref_grid
+                    h_ld, h_rd = div_flags[idx_c] if (div_flags is not None and idx_c < len(div_flags)) else (0.0, 0.0)
+                    rdiv = _make_ref_div_channel_v7(H, W, h_ld, h_rd, span_x_mm=span_x_mm, span_y_mm=span_y_mm, pad_x_mm=pad_x_mm)
+                    crops_ref_dual.append((r5, r1, rdiv))
+                elif decoder.is_grid_locked:
+                    if global_phase is not None:
+                        gx0_px, gy0_px = global_phase
+                        ph_x_mm = ((gx0_px - x_left_eff_px) / det.px_per_mm_x) % 5.0
+                        ph_y_mm = ((gy0_px - y_top_px) / det.px_per_mm_y) % 5.0
+                        crops_ref_grid.append(make_ref_grid_channel(H, W, ph_x_mm, ph_y_mm, span_x_mm=span_x_mm, span_y_mm=span_y_mm))
+                    else:
+                        crops_ref_grid.append(zero_ref_grid)
+                crop_meta.append((p_idx, k, applied_mx, applied_my, x_start_c))
+            if prepared_crops_cache is not None:
+                prepared_crops_cache["crops_rgb"] = crops_rgb
+                prepared_crops_cache["crops_ref_grid"] = crops_ref_grid
+                prepared_crops_cache["crops_ref_dual"] = crops_ref_dual
+                prepared_crops_cache["crop_x_starts_px"] = crop_x_starts_px
+                prepared_crops_cache["crop_y_bases_px"] = crop_y_bases_px
+                prepared_crops_cache["crop_meta"] = crop_meta
 
         decode_kwargs: dict[str, Any] = {
             "gain_mm_mv": gain_mm_mv,
             "row_step_mm": row_step_mm,
             "ref_grids": crops_ref_grid if decoder.is_grid_locked else None,
+            "ncc_cache": ncc_cache,
         }
         if bool(getattr(decoder, "is_grid_ref_v8", False)):
             decode_kwargs["ref_grids_dual"] = crops_ref_dual
@@ -4883,6 +5048,7 @@ class WaveParseCleanRoomDigitizer:
                     confidence,
                     orig_xy,
                     segment_slices,
+                    precomputed_ink_od=precomputed_ink_od,
                 )
             )
 

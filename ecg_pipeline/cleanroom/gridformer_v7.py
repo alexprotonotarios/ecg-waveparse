@@ -245,19 +245,17 @@ class _DualPassGridShift2DV7(nn.Module):
         dx_coarse_mm = (self.max_coarse_dx_mm * torch.tanh(dx_c_raw)) * hg
         dy_coarse_mm = (self.max_coarse_dy_mm * torch.tanh(self.p1_pred_y(m0.to(c1.dtype)).float())).unsqueeze(2) * hg
 
-        # Pass 2 (strictly post-Pass-1 aligned inputs — zero pre-warp c1 contamination!)
+        # Pass 2 (strictly post-Pass-1 aligned inputs — zero pre-warp c1 contamination;
+        # unconditional tensor mask avoids GPU->CPU sync stalls and torch.compile graph breaks!)
         with torch.no_grad():
-            if float(hg.max()) > 0.5:
-                dx_c_rgb = F.interpolate(dx_coarse_mm.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
-                    float(w_in) / self.span_x_mm
-                )
-                dy_c_rgb = F.interpolate(dy_coarse_mm.detach(), size=(1, w_in), mode="bilinear", align_corners=False).expand(
-                    b, 1, h_in, w_in
-                ) * (float(h_in) / self.span_y_mm)
-                rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
-                rgb_al = hg * rgb_al + (1.0 - hg) * rgb.float()
-            else:
-                rgb_al = rgb.float()
+            dx_c_rgb = F.interpolate(dx_coarse_mm.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
+                float(w_in) / self.span_x_mm
+            )
+            dy_c_rgb = F.interpolate(dy_coarse_mm.detach(), size=(1, w_in), mode="bilinear", align_corners=False).expand(
+                b, 1, h_in, w_in
+            ) * (float(h_in) / self.span_y_mm)
+            rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
+            rgb_al = hg * rgb_al + (1.0 - hg) * rgb.float()
             q2 = _extract_quad_v6_s4(rgb_al, has_grid, self.span_x_mm, self.span_y_mm, mode="pass2")
             k_al = _fixed_black_k_2ch(rgb_al)
             cdiv_f = _sym_div_ncc_1d_x(ref_div.float(), k_al, self.rx_div_fine, (4, 4), (5, 3)) * hg
@@ -618,6 +616,9 @@ class WaveParseGridFormerV7(nn.Module):
         hm_mask: torch.Tensor | None = None,
         return_s4_flow: bool = False,
         bypass_s4_shift: bool = False,
+        include_aux: bool = True,
+        return_refine_features: bool = False,
+        precomputed_ncc: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         b, _, h_in, w_in = x.shape
         use_ckpt = self.training and torch.is_grad_enabled() and (self.use_grad_ckpt or x.device.type == "mps")
@@ -630,7 +631,9 @@ class WaveParseGridFormerV7(nn.Module):
         canon3 = torch.cat([prior, y_coord, ref_div], dim=1)
         canon5 = torch.cat([prior, y_coord, ref5, ref1, ref_div], dim=1)
 
-        gc_s16, gc_s8, gc_s4, div_s4, has_grid = self.grid_tokenizer(rgb, ref5, ref1, ref_div)
+        gc_s16, gc_s8, gc_s4, div_s4, has_grid = self.grid_tokenizer(
+            rgb, ref5, ref1, ref_div, precomputed_ncc=precomputed_ncc
+        )
 
         rgb_fine = (rgb - 0.5) * 2.0
         rgb_norm = (rgb - self.im_mean.to(device=rgb.device, dtype=rgb.dtype)) / self.im_std.to(device=rgb.device, dtype=rgb.dtype)
@@ -718,8 +721,12 @@ class WaveParseGridFormerV7(nn.Module):
         )
         d_s8_aligned, f2_aligned, f1_aligned = warped_extras[0], warped_extras[1], warped_extras[2]
 
-        # Auxiliary zero-bypass head sees only [prior, y_coord, ref_div]
-        aux_hm4_logits = self.aux_hm4_head(torch.cat([f4_aligned, self.canon_aux_s4(canon3_s4)], dim=1))
+        # Auxiliary zero-bypass head sees only [prior, y_coord, ref_div] (skippable during pure eval)
+        aux_hm4_logits = (
+            self.aux_hm4_head(torch.cat([f4_aligned, self.canon_aux_s4(canon3_s4)], dim=1))
+            if include_aux
+            else None
+        )
 
         # Main decoder fuses FULL canonical 5-ch [prior, y_coord, ref5, ref1, ref_div] at s4, s2, AND s1!
         d4 = self.up2(d_s8_aligned, torch.cat([f4_aligned, self.canon_grid_s4(canon5_s4)], dim=1))
@@ -744,9 +751,10 @@ class WaveParseGridFormerV7(nn.Module):
         vis_logits = self.vis_head(torch.cat([d0.mean(dim=2), d0.amax(dim=2)], dim=1))
         out: dict[str, torch.Tensor] = {
             "heatmap_logits": heatmap_logits,
-            "aux_hm4_logits": aux_hm4_logits,
             "visibility_logits": vis_logits,
         }
+        if aux_hm4_logits is not None:
+            out["aux_hm4_logits"] = aux_hm4_logits
         if return_s4_flow:
             out.update(flows)
         if self.use_refine_1d:
@@ -765,4 +773,9 @@ class WaveParseGridFormerV7(nn.Module):
             )
             out["y_exp"] = y_exp
             out["y_refined"] = y_ref
+            if return_refine_features:
+                out["d0"] = d0
+                out["ref_div_col"] = ref_div_col
+                out["ref5_col"] = ref5_col
+                out["ref1_col"] = ref1_col
         return out

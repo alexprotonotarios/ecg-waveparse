@@ -4632,14 +4632,15 @@ class GridGuidedShift2D(nn.Module):
     def _mps_bilinear_warp_2d(feat: torch.Tensor, dx_px: torch.Tensor, dy_px: torch.Tensor) -> torch.Tensor:
         """Differentiable bilinear warp: `out(y, x) = feat(y + dy_px, x + dx_px)`.
 
-        Uses fused `F.grid_sample` on CUDA (`5-10x` faster, `4x` less VRAM, `<1e-5` fp32 parity) and
-        zero-expansion MPS-native gather indexing on MPS/CPU.
+        Uses fused `F.grid_sample` on CUDA (train+eval) and MPS inference (`not torch.is_grad_enabled()`,
+        `6x` faster, `4x` less VRAM, `<1e-6` fp32 parity with CPU/CUDA), retaining zero-expansion
+        gather indexing for MPS training backward and CPU.
         """
         b, c, h, w = feat.shape
         dev = feat.device
         ys = (torch.arange(h, device=dev, dtype=torch.float32).view(1, h, 1) + dy_px.squeeze(1).float()).clamp(0.0, float(h - 1) - 1e-4)
         xs = (torch.arange(w, device=dev, dtype=torch.float32).view(1, 1, w) + dx_px.squeeze(1).float()).clamp(0.0, float(w - 1) - 1e-4)
-        if dev.type == "cuda":
+        if dev.type == "cuda" or (dev.type == "mps" and (not torch.is_grad_enabled())):
             gx = (2.0 * xs / max(1.0, float(w - 1))) - 1.0
             gy = (2.0 * ys / max(1.0, float(h - 1))) - 1.0
             grid = torch.stack([gx, gy], dim=-1)  # float32! Never bf16 (bf16 ULP=1/128 quantizes W=1120 by 4.4 px!)
@@ -7435,58 +7436,78 @@ class GridShiftTokenizerV6(nn.Module):
         self.to_s8 = nn.Conv2d(96, 64, kernel_size=1, bias=False)
         self.to_s4 = nn.Conv2d(96, 48, kernel_size=1, bias=False)
 
+    @torch.no_grad()
+    def compute_raw_ncc(
+        self,
+        rgb: torch.Tensor,
+        ref5: torch.Tensor,
+        ref1: torch.Tensor,
+        ref_div: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute zero-parameter multi-scale Grid + Black-K divider NCC tensors `(raw, div_raw, has_grid)`."""
+        _, _, h, w = rgb.shape
+        has_grid = (ref5.abs().amax(dim=(1, 2, 3), keepdim=True) > 0.05).float()
+        zsc = InDecoderGridNCCWarp._spatial_zscore
+
+        # 1) Fine 20 px/mm X (H/2 x W -> s8 = H/8 x W/8)
+        rgb_x1 = F.avg_pool2d(rgb, kernel_size=(2, 1), stride=(2, 1))
+        r5_x1 = F.avg_pool2d(ref5.float(), kernel_size=(2, 1), stride=(2, 1))
+        r1_x1 = F.avg_pool2d(ref1.float(), kernel_size=(2, 1), stride=(2, 1))
+        g_x1 = InDecoderGridNCCWarp._fixed_grid_channels(rgb_x1)
+        gx1_z = zsc(g_x1)
+        cx5_f = _sym_box_ncc_1d_x(zsc(r5_x1.mean(dim=2, keepdim=True)), gx1_z, self.rx_f5, (4, 8), (5, 5))
+        cx1_f = _sym_box_ncc_1d_x(zsc(r1_x1.mean(dim=2, keepdim=True)), gx1_z, self.rx_f1, (4, 8), (5, 3))
+        tgt_hw = (h // 8, w // 8)
+
+        # 2) Mid 10 px/mm X (H/4 x W/2 -> s8)
+        g_x2 = F.avg_pool2d(g_x1, kernel_size=2, stride=2)
+        r5_x2 = F.avg_pool2d(r5_x1, kernel_size=2, stride=2)
+        cx5_m = _sym_box_ncc_1d_x(zsc(r5_x2.mean(dim=2, keepdim=True)), zsc(g_x2), self.rx_m, (2, 4), (5, 5))
+
+        # 3) Coarse 5 px/mm X (H/8 x W/4 -> s8, +-1.60 mm capture!)
+        g_x4 = F.avg_pool2d(g_x2, kernel_size=2, stride=2)
+        r5_x4 = F.avg_pool2d(r5_x2, kernel_size=2, stride=2)
+        cx5_c = _sym_box_ncc_1d_x(zsc(r5_x4.mean(dim=2, keepdim=True)), zsc(g_x4), self.rx_c, (1, 2), (5, 7))
+
+        # 4) Ink-inpainted 5 px/mm Y (H/2 x W/4 -> s8, +-1.20 mm vertical bow!)
+        rgb_y = F.avg_pool2d(rgb, kernel_size=(2, 4), stride=(2, 4))
+        r5_y = F.avg_pool2d(ref5.float(), kernel_size=(2, 4), stride=(2, 4))
+        gy_clean = InDecoderGridNCCWarp._ink_inpainted_grid_channels(rgb_y)
+        cy5_c = _sym_box_ncc_1d_y(zsc(r5_y.mean(dim=3, keepdim=True)), zsc(gy_clean), self.ry_c, (4, 2), (7, 9))
+
+        # 5) Aperiodic Black-K vertical column-divider NCC (mid 10 px/mm & coarse 5 px/mm -> s8)
+        k_full = _fixed_black_k_2ch(rgb)
+        k_x2 = F.avg_pool2d(k_full, kernel_size=(4, 2), stride=(4, 2))
+        rd_x2 = F.avg_pool2d(ref_div.float(), kernel_size=(4, 2), stride=(4, 2))
+        cdiv_m = _sym_div_ncc_1d_x(rd_x2, k_x2, self.rx_m, (2, 4), (5, 3))
+        k_x4 = F.avg_pool2d(k_x2, kernel_size=2, stride=2)
+        rd_x4 = F.avg_pool2d(rd_x2, kernel_size=2, stride=2)
+        cdiv_c = _sym_div_ncc_1d_x(rd_x4, k_x4, self.rx_c, (1, 2), (5, 3))
+
+        def _fit(t: torch.Tensor) -> torch.Tensor:
+            return t if t.shape[-2:] == tgt_hw else F.interpolate(t, size=tgt_hw, mode="bilinear", align_corners=False)
+
+        div_raw = torch.cat([_fit(cdiv_c), _fit(cdiv_m)], dim=1) * has_grid
+        raw = torch.cat([_fit(cx5_c), _fit(cx5_m), _fit(cx5_f), _fit(cx1_f), _fit(cy5_c), div_raw], dim=1) * has_grid
+        return raw, div_raw, has_grid
+
     def forward(
         self,
         rgb: torch.Tensor,
         ref5: torch.Tensor,
         ref1: torch.Tensor,
         ref_div: torch.Tensor,
+        *,
+        precomputed_ncc: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         _, _, h, w = rgb.shape
-        has_grid = (ref5.abs().amax(dim=(1, 2, 3), keepdim=True) > 0.05).float()
-        zsc = InDecoderGridNCCWarp._spatial_zscore
-
-        with torch.no_grad():
-            # 1) Fine 20 px/mm X (H/2 x W -> s8 = H/8 x W/8)
-            rgb_x1 = F.avg_pool2d(rgb, kernel_size=(2, 1), stride=(2, 1))
-            r5_x1 = F.avg_pool2d(ref5.float(), kernel_size=(2, 1), stride=(2, 1))
-            r1_x1 = F.avg_pool2d(ref1.float(), kernel_size=(2, 1), stride=(2, 1))
-            g_x1 = InDecoderGridNCCWarp._fixed_grid_channels(rgb_x1)
-            gx1_z = zsc(g_x1)
-            cx5_f = _sym_box_ncc_1d_x(zsc(r5_x1.mean(dim=2, keepdim=True)), gx1_z, self.rx_f5, (4, 8), (5, 5))
-            cx1_f = _sym_box_ncc_1d_x(zsc(r1_x1.mean(dim=2, keepdim=True)), gx1_z, self.rx_f1, (4, 8), (5, 3))
-            tgt_hw = (h // 8, w // 8)
-
-            # 2) Mid 10 px/mm X (H/4 x W/2 -> s8)
-            g_x2 = F.avg_pool2d(g_x1, kernel_size=2, stride=2)
-            r5_x2 = F.avg_pool2d(r5_x1, kernel_size=2, stride=2)
-            cx5_m = _sym_box_ncc_1d_x(zsc(r5_x2.mean(dim=2, keepdim=True)), zsc(g_x2), self.rx_m, (2, 4), (5, 5))
-
-            # 3) Coarse 5 px/mm X (H/8 x W/4 -> s8, +-1.60 mm capture!)
-            g_x4 = F.avg_pool2d(g_x2, kernel_size=2, stride=2)
-            r5_x4 = F.avg_pool2d(r5_x2, kernel_size=2, stride=2)
-            cx5_c = _sym_box_ncc_1d_x(zsc(r5_x4.mean(dim=2, keepdim=True)), zsc(g_x4), self.rx_c, (1, 2), (5, 7))
-
-            # 4) Ink-inpainted 5 px/mm Y (H/2 x W/4 -> s8, +-1.20 mm vertical bow!)
-            rgb_y = F.avg_pool2d(rgb, kernel_size=(2, 4), stride=(2, 4))
-            r5_y = F.avg_pool2d(ref5.float(), kernel_size=(2, 4), stride=(2, 4))
-            gy_clean = InDecoderGridNCCWarp._ink_inpainted_grid_channels(rgb_y)
-            cy5_c = _sym_box_ncc_1d_y(zsc(r5_y.mean(dim=3, keepdim=True)), zsc(gy_clean), self.ry_c, (4, 2), (7, 9))
-
-            # 5) Aperiodic Black-K vertical column-divider NCC (mid 10 px/mm & coarse 5 px/mm -> s8)
-            k_full = _fixed_black_k_2ch(rgb)
-            k_x2 = F.avg_pool2d(k_full, kernel_size=(4, 2), stride=(4, 2))
-            rd_x2 = F.avg_pool2d(ref_div.float(), kernel_size=(4, 2), stride=(4, 2))
-            cdiv_m = _sym_div_ncc_1d_x(rd_x2, k_x2, self.rx_m, (2, 4), (5, 3))
-            k_x4 = F.avg_pool2d(k_x2, kernel_size=2, stride=2)
-            rd_x4 = F.avg_pool2d(rd_x2, kernel_size=2, stride=2)
-            cdiv_c = _sym_div_ncc_1d_x(rd_x4, k_x4, self.rx_c, (1, 2), (5, 3))
-
-            def _fit(t: torch.Tensor) -> torch.Tensor:
-                return t if t.shape[-2:] == tgt_hw else F.interpolate(t, size=tgt_hw, mode="bilinear", align_corners=False)
-
-            div_raw = torch.cat([_fit(cdiv_c), _fit(cdiv_m)], dim=1) * has_grid
-            raw = torch.cat([_fit(cx5_c), _fit(cx5_m), _fit(cx5_f), _fit(cx1_f), _fit(cy5_c), div_raw], dim=1) * has_grid
+        if precomputed_ncc is not None:
+            raw, div_raw, has_grid = precomputed_ncc
+            raw = raw.to(device=rgb.device)
+            div_raw = div_raw.to(device=rgb.device)
+            has_grid = has_grid.to(device=rgb.device, dtype=torch.float32)
+        else:
+            raw, div_raw, has_grid = self.compute_raw_ncc(rgb, ref5, ref1, ref_div)
 
         hg_d = has_grid.to(rgb.dtype)
         gc = self.fuse(raw.to(rgb.dtype)) * hg_d
@@ -8018,6 +8039,9 @@ class WaveParseGridFormerV6(nn.Module):
         y_max_ok: int | None = None,
         hm_mask: torch.Tensor | None = None,
         return_s4_flow: bool = False,
+        include_aux: bool = True,
+        return_refine_features: bool = False,
+        precomputed_ncc: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         b, _, h_in, w_in = x.shape
         use_ckpt = self.training and torch.is_grad_enabled() and (self.use_grad_ckpt or x.device.type == "mps")
@@ -8029,7 +8053,9 @@ class WaveParseGridFormerV6(nn.Module):
         ref_div = x[:, 7:8] if x.shape[1] >= 8 else torch.zeros_like(x[:, 0:1])
         canon = torch.cat([prior, y_coord, ref_div], dim=1)  # UNWARPED canonical priors!
 
-        gc_s16, gc_s8, gc_s4, div_s4, has_grid = self.grid_tokenizer(rgb, ref5, ref1, ref_div)
+        gc_s16, gc_s8, gc_s4, div_s4, has_grid = self.grid_tokenizer(
+            rgb, ref5, ref1, ref_div, precomputed_ncc=precomputed_ncc
+        )
 
         # Pure-RGB fine encoder & pure-RGB ConvNeXt stem (ZERO ref_div contamination prior to warp!)
         if use_ckpt and (h_in * w_in >= 300_000):
@@ -8115,7 +8141,7 @@ class WaveParseGridFormerV6(nn.Module):
         canon_f4 = self.canon_post_s4(canon_s4)
         f4_cat = torch.cat([f4_aligned, canon_f4], dim=1)
         # Strictly zero-bypass 1x1 auxiliary heatmap directly on f4_aligned + unwarped canonical priors!
-        aux_hm4_logits = self.aux_hm4_head(f4_cat)
+        aux_hm4_logits = self.aux_hm4_head(f4_cat) if include_aux else None
 
         d4 = self.up2(d, f4_cat)
         d2 = _grad_ckpt(self.up1, d4, use_reentrant=False) if (use_ckpt and d4.shape[-2] * d4.shape[-1] >= 40_000) else self.up1(d4)
@@ -8140,9 +8166,10 @@ class WaveParseGridFormerV6(nn.Module):
         vis_logits = self.vis_head(col_feat)
         out: dict[str, torch.Tensor] = {
             "heatmap_logits": heatmap_logits,
-            "aux_hm4_logits": aux_hm4_logits,
             "visibility_logits": vis_logits,
         }
+        if aux_hm4_logits is not None:
+            out["aux_hm4_logits"] = aux_hm4_logits
         if return_s4_flow:
             out.update(flows)
         if self.use_refine_1d:
@@ -8157,6 +8184,9 @@ class WaveParseGridFormerV6(nn.Module):
             )
             out["y_exp"] = y_exp
             out["y_refined"] = y_ref
+            if return_refine_features:
+                out["d0"] = d0
+                out["ref_div_col"] = ref_div_col
         return out
 
 
