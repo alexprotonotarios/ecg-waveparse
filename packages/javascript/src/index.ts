@@ -6,16 +6,16 @@ import type { RunRecord, RunAssetKey, RunAsset } from "../../../src/lib/runs"
 import type { InterpreterEvidence } from "../../../src/lib/digitizer/interpreter-evidence"
 export type { InterpreterEvidence, MeasurementEvidenceReference } from "../../../src/lib/digitizer/interpreter-evidence"
 
-declare const __WAVEPARSE_VERSION__: string
-declare const __WAVEPARSE_FORMAT__: string
-export const version = __WAVEPARSE_VERSION__
+declare const __ECGPARSE_VERSION__: string
+declare const __ECGPARSE_FORMAT__: string
+export const version = __ECGPARSE_VERSION__
 
 export type QualityPreset = "fast" | "flagship"
 export type ComputeDevice = "auto" | "cpu" | "mps"
 
 export type RunResult = Omit<RunRecord, "assets"> & {
   schemaVersion: 1
-  waveparse: { version: string; runtimeManifestSha256: string; device: string; requestedDevice?: string; mode?: "production" | "trace"; quality?: QualityPreset }
+  ecgparse: { version: string; runtimeManifestSha256: string; device: string; requestedDevice?: string; mode?: "production" | "trace"; quality?: QualityPreset }
   assets: Partial<Record<RunAssetKey, RunAsset & { absolutePath: string }>>
 }
 export type ReviewOptions = {
@@ -33,15 +33,15 @@ export type DigitizeOptions = {
   signal?: AbortSignal
   onProgress?: (event: { type: "started"; runId: string }) => void
 }
-export class WaveParseError extends Error {
+export class ECGParseError extends Error {
   constructor(public code: string, message: string, public runId?: string) {
     super(message)
-    this.name = "WaveParseError"
+    this.name = "ECGParseError"
   }
 }
 
 function resourceRoot() {
-  const directory = __WAVEPARSE_FORMAT__ === "cjs" ? __dirname : path.dirname(fileURLToPath(import.meta.url))
+  const directory = __ECGPARSE_FORMAT__ === "cjs" ? __dirname : path.dirname(fileURLToPath(import.meta.url))
   return path.resolve(directory, "../runtime")
 }
 
@@ -63,7 +63,7 @@ export class Digitizer {
   private sessionQueue: Promise<void> = Promise.resolve()
 
   constructor(options: DigitizerOptions) {
-    if (!options?.workspaceDir) throw new WaveParseError("invalid_request", "workspaceDir is required.")
+    if (!options?.workspaceDir) throw new ECGParseError("invalid_request", "workspaceDir is required.")
     this.options = {
       workspaceDir: path.resolve(options.workspaceDir),
       ...(options.runtimeDir ? { runtimeDir: path.resolve(options.runtimeDir) } : {}),
@@ -148,7 +148,7 @@ export class Digitizer {
     const child = spawn(process.execPath, [path.join(root, "runner.cjs"), "--session"], {
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
-      env: { ...process.env, WAVEPARSE_RESOURCE_ROOT: root, WAVEPARSE_WORKSPACE_ROOT: this.options.workspaceDir },
+      env: { ...process.env, ECGPARSE_RESOURCE_ROOT: root, ECGPARSE_WORKSPACE_ROOT: this.options.workspaceDir },
     })
     this.sessionChild = child
     this.sessionBuffer = ""
@@ -158,7 +158,7 @@ export class Digitizer {
       if (this.sessionBuffer.length > 16 * 1024 * 1024) {
         const w = this.sessionWaiter
         this.sessionWaiter = null
-        w?.reject(new WaveParseError("protocol_error", "Runner output exceeded the protocol limit.", w.runId))
+        w?.reject(new ECGParseError("protocol_error", "Runner output exceeded the protocol limit.", w.runId))
         this.killChildGroup(child, "SIGTERM")
         return
       }
@@ -179,7 +179,7 @@ export class Digitizer {
             w.resolve(event.result)
           } else if (event.type === "error") {
             this.sessionWaiter = null
-            w.reject(new WaveParseError(event.error.code, event.error.message, event.error.runId ?? w.runId))
+            w.reject(new ECGParseError(event.error.code, event.error.message, event.error.runId ?? w.runId))
           } else {
             throw new Error("Unknown runner event.")
           }
@@ -199,7 +199,7 @@ export class Digitizer {
       const w = this.sessionWaiter
       if (w) {
         this.sessionWaiter = null
-        w.reject(new WaveParseError("runtime_unavailable", error.message))
+        w.reject(new ECGParseError("runtime_unavailable", error.message))
       }
     })
     child.on("close", (code) => {
@@ -207,14 +207,14 @@ export class Digitizer {
       const w = this.sessionWaiter
       if (w) {
         this.sessionWaiter = null
-        w.reject(new WaveParseError("runner_failed", this.sessionErrors || `Runner exited with code ${code}.`, w.runId))
+        w.reject(new ECGParseError("runner_failed", this.sessionErrors || `Runner exited with code ${code}.`, w.runId))
       }
     })
     return child
   }
 
   private sendSessionRequest<T>(request: Record<string, unknown>, options: DigitizeOptions): Promise<T> {
-    if (options.signal?.aborted) return Promise.reject(new WaveParseError("cancelled", "Digitization cancelled."))
+    if (options.signal?.aborted) return Promise.reject(new ECGParseError("cancelled", "Digitization cancelled."))
     const child = this.ensureSessionChild()
     return new Promise<T>((resolve, reject) => {
       let forceTimer: ReturnType<typeof setTimeout> | undefined
@@ -238,7 +238,7 @@ export class Digitizer {
         this.killChildGroup(child, "SIGTERM")
         forceTimer ??= setTimeout(() => this.killChildGroup(child, "SIGKILL"), 30_000)
         forceTimer.unref()
-        waiter.reject(new WaveParseError("cancelled", "Digitization cancelled; the admitted source is preserved.", waiter.runId))
+        waiter.reject(new ECGParseError("cancelled", "Digitization cancelled; the admitted source is preserved.", waiter.runId))
       }
       options.signal?.addEventListener("abort", onAbort, { once: true })
       this.sessionWaiter = waiter
@@ -247,7 +247,7 @@ export class Digitizer {
   }
 
   private request<T>(request: Record<string, unknown>, options: DigitizeOptions = {}): Promise<T> {
-    if (options.signal?.aborted) return Promise.reject(new WaveParseError("cancelled", "Digitization cancelled."))
+    if (options.signal?.aborted) return Promise.reject(new ECGParseError("cancelled", "Digitization cancelled."))
     if (this.keepWarm) {
       return this.enqueueSession(() => this.sendSessionRequest<T>(request, options))
     }
@@ -255,7 +255,7 @@ export class Digitizer {
       const root = resourceRoot()
       const child = spawn(process.execPath, [path.join(root, "runner.cjs")], {
         stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
-        env: { ...process.env, WAVEPARSE_RESOURCE_ROOT: root, WAVEPARSE_WORKSPACE_ROOT: this.options.workspaceDir },
+        env: { ...process.env, ECGPARSE_RESOURCE_ROOT: root, ECGPARSE_WORKSPACE_ROOT: this.options.workspaceDir },
       })
       let buffer = "", errors = "", runId: string | undefined
       let final: { result?: T; error?: { code: string; message: string; runId?: string } } | undefined
@@ -272,7 +272,7 @@ export class Digitizer {
       if (options.signal?.aborted) terminate()
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         buffer += chunk
-        if (buffer.length > 16 * 1024 * 1024) { callbackError = new WaveParseError("protocol_error", "Runner output exceeded the protocol limit."); terminate(); return }
+        if (buffer.length > 16 * 1024 * 1024) { callbackError = new ECGParseError("protocol_error", "Runner output exceeded the protocol limit."); terminate(); return }
         let end: number
         while ((end = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, end); buffer = buffer.slice(end + 1)
@@ -286,14 +286,14 @@ export class Digitizer {
       })
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => { errors = (errors + chunk).slice(-8192) })
       child.stdin.on("error", () => { /* Exit/error event reports the failure. */ })
-      child.on("error", (error) => reject(new WaveParseError("runtime_unavailable", error.message)))
+      child.on("error", (error) => reject(new ECGParseError("runtime_unavailable", error.message)))
       child.on("close", (code) => {
         if (forceTimer) clearTimeout(forceTimer)
         options.signal?.removeEventListener("abort", terminate)
         if (callbackError) return reject(callbackError)
-        if (final?.error) return reject(new WaveParseError(final.error.code, final.error.message, final.error.runId))
-        if (options.signal?.aborted) return reject(new WaveParseError("cancelled", "Digitization cancelled; the admitted source is preserved.", runId))
-        if (code !== 0 || !final || !("result" in final)) return reject(new WaveParseError("runner_failed", errors || `Runner exited with code ${code}.`, runId))
+        if (final?.error) return reject(new ECGParseError(final.error.code, final.error.message, final.error.runId))
+        if (options.signal?.aborted) return reject(new ECGParseError("cancelled", "Digitization cancelled; the admitted source is preserved.", runId))
+        if (code !== 0 || !final || !("result" in final)) return reject(new ECGParseError("runner_failed", errors || `Runner exited with code ${code}.`, runId))
         resolve(final.result as T)
       })
       child.stdin.end(JSON.stringify({ protocolVersion: 1, ...request, ...this.options }) + "\n")

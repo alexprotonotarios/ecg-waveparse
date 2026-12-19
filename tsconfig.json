@@ -30,6 +30,6 @@
     "dist",
     "packages/javascript/dist",
     "packages/javascript/runtime",
-    "packages/python/src/ecg_waveparse/runtime"
+    "packages/python/src/ecgparse/runtime"
   ]
 }

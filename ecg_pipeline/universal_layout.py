@@ -1936,7 +1936,7 @@ class UniversalPerLeadDigitizer:
             orig_xy_by_segment=orig_xy,
             elapsed_seconds=time.monotonic() - t0,
             metadata={
-                "decoder": "waveparse_universal_per_lead_coat_vgg19",
+                "decoder": "ecgparse_universal_per_lead_coat_vgg19",
                 "layout": det.layout_name,
                 "isCabrera": det.is_cabrera,
                 "panelsDecoded": len(det.panels),

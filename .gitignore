@@ -9,7 +9,7 @@ __pycache__/
 .env*
 packages/javascript/dist/
 packages/javascript/runtime/
-packages/python/src/ecg_waveparse/runtime/
+packages/python/src/ecgparse/runtime/
 packages/javascript/docs/
 packages/python/docs/
 packages/javascript/README.md

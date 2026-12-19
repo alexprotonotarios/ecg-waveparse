@@ -256,7 +256,7 @@ def extract_ecg_from_vector_pdf(pdf_path: Path, sample_rate_hz: float = 500.0) -
             polyline_count=len(traces),
             pulse_count=len(pulses),
             metadata={
-                "engine": "waveparse_vector_pdf_lossless",
+                "engine": "ecgparse_vector_pdf_lossless",
                 "layout": layout,
                 "paperSpeedMmPerSecond": speed_mm_s,
                 "gainMmPerMv": gain_mm_mv,
@@ -302,7 +302,7 @@ def extract_ecg_from_vector_pdf(pdf_path: Path, sample_rate_hz: float = 500.0) -
             polyline_count=len(traces),
             pulse_count=len(pulses),
             metadata={
-                "engine": "waveparse_vector_pdf_lossless",
+                "engine": "ecgparse_vector_pdf_lossless",
                 "layout": "standard_6x2",
                 "paperSpeedMmPerSecond": speed_mm_s,
                 "gainMmPerMv": gain_mm_mv,
@@ -317,7 +317,7 @@ def extract_ecg_from_vector_pdf(pdf_path: Path, sample_rate_hz: float = 500.0) -
 
 def rasterize_pdf_to_rgb(pdf_path: Path, dpi: int = 300) -> np.ndarray:
     """Render page 1 of a PDF to an RGB numpy array using native macOS PDFKit/Swift (or sips fallback)."""
-    with tempfile.TemporaryDirectory(prefix="waveparse-pdf-rast-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ecgparse-pdf-rast-") as tmp:
         out_png = Path(tmp) / "page1.png"
         swift_bin = shutil.which("swift")
         if swift_bin:

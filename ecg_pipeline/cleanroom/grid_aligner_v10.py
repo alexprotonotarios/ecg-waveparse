@@ -1,9 +1,9 @@
-"""WaveParseGridAlignerV10 — 100% 0%-D0 MIT-Safe, Zero-BatchNorm, Full-Page Multi-Row Joint Native 20 px/mm Grid+Divider Aligner.
+"""ECGParseGridAlignerV10 — 100% 0%-D0 MIT-Safe, Zero-BatchNorm, Full-Page Multi-Row Joint Native 20 px/mm Grid+Divider Aligner.
 
 Designed directly from Probe 1B/1C causal forensics on Emory Dev-40 & PM-ECG-ID:
   1. Full-page multi-row canvas (`512 x 5200` over `160.0 x 260.0 mm`):
      - EXACT `20.0000 px/mm = 1.0000 samp/px` horizontal resolution (100% bit-exact horizontal scale match
-       to `WaveParseGridAlignerV9` -> warm-starts all `4.95M` V9b Step-24k weights at Step 0!).
+       to `ECGParseGridAlignerV9` -> warm-starts all `4.95M` V9b Step-24k weights at Step 0!).
      - Covers ALL 4 columns (`250 mm` active + `5 mm` padding each side = `52` exact `5-mm` boxes for exact
        2x flip-TTA symmetry) AND ALL 4-6 stacked rows (`160 mm`) simultaneously in ONE forward pass
        (`~4.7x` fewer pixels & `3-5x` faster at inference than 16 independent `V9b` column crops!).
@@ -35,14 +35,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ecg_pipeline.cleanroom.grid_aligner_v9 import (
-    WaveParseGridAlignerV9,
+    ECGParseGridAlignerV9,
     _extract_phased_quad_v9,
     _weighted_legendre3,
 )
 from ecg_pipeline.cleanroom.models import (
     GridGuidedShift2D,
     InDecoderGridNCCWarp,
-    WaveParseGridFormerV3,
+    ECGParseGridFormerV3,
     _ConvGnSiLU,
     _TransformerBlock1D,
     _fixed_black_k_2ch,
@@ -158,10 +158,10 @@ def build_aligner_v10_input(
     )
 
 
-class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
+class ECGParseGridAlignerV10(ECGParseGridAlignerV9):
     """Full-Page Multi-Row Joint Native `20.0 px/mm` Dual-Pass Grid+Divider Aligner (100% MIT, 0 BN).
 
-    Warm-starts 100% of `WaveParseGridAlignerV9` weights cleanly via `load_from_v9b(...)` and adds:
+    Warm-starts 100% of `ECGParseGridAlignerV9` weights cleanly via `load_from_v9b(...)` and adds:
       - Pass-1 zero-mean-in-Y 2D residual (`p1_res_2d`, zero-init, `±0.50 mm`) for nonlinear 3D vertical curls.
       - Pass-2 vertical multi-row Axial Transformer (`p2_vtf`, zero-init residual gate) locking Rhythm rows
         jointly to stacked main rows + divider columns above them.
@@ -227,7 +227,7 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
         self.p2_vtf_gate = nn.Parameter(torch.zeros(1, 96, 1, 1))
 
     def load_from_v9b(self, ckpt_path: str | Path) -> tuple[list[str], list[str]]:
-        """Warm-start all shared `WaveParseGridAlignerV9` layers from a frozen `0%-D0` V9b checkpoint."""
+        """Warm-start all shared `ECGParseGridAlignerV9` layers from a frozen `0%-D0` V9b checkpoint."""
         ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         missing, unexpected = self.load_state_dict(sd, strict=False)
@@ -296,7 +296,7 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
         # Multi-row vertical Axial attention across stacked rows (zero-init residual gate -> flip-equivariant!)
         v_in = self.p2_vtf_down(f2)  # (B, 96, hv, wv)
         _, cv, hv, wv = v_in.shape
-        py_v = WaveParseGridFormerV3._interp_1d_pos(self.p2_pos_y, hv).to(dtype)
+        py_v = ECGParseGridFormerV3._interp_1d_pos(self.p2_pos_y, hv).to(dtype)
         v_tok = self.p2_vtf(v_in.permute(0, 3, 2, 1).reshape(b * wv, hv, cv) + py_v)
         v_out = v_tok.reshape(b, wv, hv, cv).permute(0, 3, 2, 1).contiguous()
         v_up = F.interpolate(self.p2_vtf_proj(v_out), size=(oh, ow), mode="bilinear", align_corners=False)
@@ -306,7 +306,7 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
         col_hi = self.p2_col_in(leg3.to(dtype))
         col_ds = F.avg_pool1d(col_hi, kernel_size=2, stride=2) if (ow >= 4 and ow % 2 == 0) else col_hi
         pos_sym = 0.5 * (self.p2_pos_col + torch.flip(self.p2_pos_col, dims=[1]))
-        pos_c = WaveParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(dtype)
+        pos_c = ECGParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(dtype)
         col_tf = self.p2_col_tf(col_ds.transpose(1, 2) + pos_c).transpose(1, 2)
         if col_tf.shape[-1] != ow:
             col_tf = F.interpolate(col_tf, size=ow, mode="linear", align_corners=False)
@@ -420,8 +420,8 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
         f8 = self.p1_down(f4)
         _, c8, h8, w8 = f8.shape
         px8_sym = 0.5 * (self.p1_pos_x8 + torch.flip(self.p1_pos_x8, dims=[1]))
-        px8 = WaveParseGridFormerV3._interp_1d_pos(px8_sym, w8).to(dtype)
-        py8 = WaveParseGridFormerV3._interp_1d_pos(self.p1_pos_y8, h8).to(dtype)
+        px8 = ECGParseGridFormerV3._interp_1d_pos(px8_sym, w8).to(dtype)
+        py8 = ECGParseGridFormerV3._interp_1d_pos(self.p1_pos_y8, h8).to(dtype)
         for htf, vtf in ((self.p1_htf1, self.p1_vtf1), (self.p1_htf2, self.p1_vtf2)):
             th = htf(f8.permute(0, 2, 3, 1).reshape(b * h8, w8, c8) + px8)
             f8 = th.reshape(b, h8, w8, c8).permute(0, 3, 1, 2).contiguous()
@@ -436,7 +436,7 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
         leg3_c, p1_yc, p2_yc = _weighted_legendre3(d4, None)
         c1d = self.p1_col_proj(leg3_c.to(dtype))
         pos_c_sym = 0.5 * (self.p1_pos_col + torch.flip(self.p1_pos_col, dims=[1]))
-        pos_c = WaveParseGridFormerV3._interp_1d_pos(pos_c_sym, ow_c).to(dtype)
+        pos_c = ECGParseGridFormerV3._interp_1d_pos(pos_c_sym, ow_c).to(dtype)
         c1d = self.p1_col_tf(c1d.transpose(1, 2) + pos_c).transpose(1, 2).contiguous()
 
         logits_xc = self.p1_head_xc(c1d).float()
@@ -529,15 +529,15 @@ class WaveParseGridAlignerV10(WaveParseGridAlignerV9):
 
 
 def save_aligner_v10_fp16(
-    model: WaveParseGridAlignerV10,
+    model: ECGParseGridAlignerV10,
     out_path: Path,
     *,
     meta: dict[str, Any] | None = None,
 ) -> None:
-    """Save `WaveParseGridAlignerV10` as a clean 100% 0%-D0 MIT fp16 checkpoint."""
+    """Save `ECGParseGridAlignerV10` as a clean 100% 0%-D0 MIT fp16 checkpoint."""
     sd_fp16 = {k: (v.detach().cpu().half() if v.is_floating_point() else v.detach().cpu()) for k, v in model.state_dict().items()}
     payload = {
-        "arch": "waveparse_grid_aligner_v10",
+        "arch": "ecgparse_grid_aligner_v10",
         "variant": "fullpage_20pxmm_dualpass_multirow_zerod0",
         "license": "MIT",
         "d0Fraction": 0.0,

@@ -1,6 +1,6 @@
 """100% Clean-Room MIT corroborated physical calibration & Beer-Lambert optical-density ink-witness gaps.
 
-Provides two reference-free clinical-safety modules for the Clean-Room WaveParse v3 stack:
+Provides two reference-free clinical-safety modules for the Clean-Room ECGParse v3 stack:
   1. `detect_cleanroom_calibration`: layout-agnostic physical calibration pulse measurement
      on rectified pages (3x4+1r, 3x4+3r, 6x2, Cabrera 6x2, 12x1) corroborated against
      local printed `mm/s` and `mm/mV` OCR tokens (`ecg_pipeline.printed_calibration`).

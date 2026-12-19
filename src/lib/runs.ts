@@ -477,6 +477,9 @@ export type DigitizerCandidateSummary = {
 export type DigitizerRunSummary = {
   engine:
     | "Open-ECG-Digitizer"
+    | "ECGParse-Neural-3x4"
+    | "ECGParse-CleanRoom-MIT"
+    | "ECGParse-Vector-PDF-MIT"
     | "WaveParse-Neural-3x4"
     | "WaveParse-CleanRoom-MIT"
     | "WaveParse-Vector-PDF-MIT"

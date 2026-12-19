@@ -3,8 +3,8 @@ requires = ["hatchling==1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "ecg-waveparse"
-version = "0.7.0"
+name = "ecgparse"
+version = "0.8.0"
 description = "Local ECG image-to-signal digitization with a shared, versioned MIT engine"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -13,23 +13,23 @@ authors = [{name = "Alexandros Protonotarios"}]
 classifiers = ["License :: OSI Approved :: MIT License", "Programming Language :: Python :: 3.12", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Typing :: Typed"]
 
 [project.scripts]
-ecg-waveparse = "ecg_waveparse.__main__:main"
+ecgparse = "ecgparse.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/alexprotonotarios/ecg-waveparse"
-Source = "https://github.com/alexprotonotarios/ecg-waveparse"
+Homepage = "https://github.com/alexprotonotarios/ecgparse"
+Source = "https://github.com/alexprotonotarios/ecgparse"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ecg_waveparse"]
+packages = ["src/ecgparse"]
 
 [tool.hatch.build]
 ignore-vcs = true
 
 [tool.hatch.build.targets.sdist]
-include = ["src/ecg_waveparse", "pyproject.toml", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "docs"]
+include = ["src/ecgparse", "pyproject.toml", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "docs"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"LICENSE" = "ecg_waveparse/LICENSE"
-"THIRD_PARTY_NOTICES.md" = "ecg_waveparse/THIRD_PARTY_NOTICES.md"
-"README.md" = "ecg_waveparse/README.md"
-"docs" = "ecg_waveparse/docs"
+"LICENSE" = "ecgparse/LICENSE"
+"THIRD_PARTY_NOTICES.md" = "ecgparse/THIRD_PARTY_NOTICES.md"
+"README.md" = "ecgparse/README.md"
+"docs" = "ecgparse/docs"

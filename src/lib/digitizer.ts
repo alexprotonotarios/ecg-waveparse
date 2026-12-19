@@ -371,12 +371,12 @@ export async function digitizeRun(
     }
   }
 
-  const cleanroomOnly = process.env.WAVEPARSE_CLEANROOM_ONLY === "1"
+  const cleanroomOnly = process.env.ECGPARSE_CLEANROOM_ONLY === "1"
   if (cleanroomOnly && (options.candidateMode === "trace" || options.candidateMode === "exhaustive")) {
     return {
       status: "failed",
       message:
-        "Legacy provisional trace mode was removed in WaveParse v0.5.0+ with the Open-ECG-Digitizer fallback; use default production mode.",
+        "Legacy provisional trace mode was removed in ECGParse v0.5.0+ with the Open-ECG-Digitizer fallback; use default production mode.",
       updatedAt: new Date().toISOString(),
     }
   }
@@ -396,7 +396,7 @@ export async function digitizeRun(
     if (cleanroomOnly) {
       return {
         status: "failed",
-        message: "WaveParse clean-room MIT digitization did not produce a usable result; source image preserved.",
+        message: "ECGParse clean-room MIT digitization did not produce a usable result; source image preserved.",
         updatedAt: new Date().toISOString(),
       }
     }

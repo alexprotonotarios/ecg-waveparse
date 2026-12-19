@@ -116,7 +116,7 @@ def write_downstream_json(
     *,
     sample_rate_hz: float = 500.0,
     source_layout: str = "standard_3x4_with_r1",
-    engine: str = "WaveParse-Neural-3x4",
+    engine: str = "ECGParse-Neural-3x4",
     calibration: dict[str, Any] | None = None,
     clinical_quality: dict[str, Any] | None = None,
     short_ii_uv: np.ndarray | None = None,
@@ -165,7 +165,7 @@ def write_downstream_json(
 
     disp = (clinical_quality or {}).get("disposition", "usable")
     payload = {
-        "schemaVersion": "waveparse.downstream.v1",
+        "schemaVersion": "ecgparse.downstream.v1",
         "engine": engine,
         "sourceLayout": source_layout,
         "sampleRateHz": float(sample_rate_hz),

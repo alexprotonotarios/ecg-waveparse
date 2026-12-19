@@ -11,9 +11,9 @@ async function main() {
     const resources = path.resolve(__dirname, "../runtime")
     const args = [path.join(resources, "runtime_setup.py"), command, "--resource-root", resources]
     for (const key of ["--runtime-dir", "--device", "--workspace-dir", "--quality"]) { const value = option(key); if (value) args.push(key, value) }
-    const python = option("--python") ?? process.env.WAVEPARSE_PYTHON ?? "python3.12"
+    const python = option("--python") ?? process.env.ECGPARSE_PYTHON ?? "python3.12"
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(python, args, { stdio: "inherit", env: { ...process.env, WAVEPARSE_NODE: process.execPath } })
+      const child = spawn(python, args, { stdio: "inherit", env: { ...process.env, ECGPARSE_NODE: process.execPath } })
       const stop = () => child.kill("SIGTERM")
       process.once("SIGINT", stop); process.once("SIGTERM", stop)
       child.on("error", reject)
@@ -22,7 +22,7 @@ async function main() {
     return
   }
   if (command !== "digitize" || !option("--input") || !option("--workspace-dir")) {
-    console.log("ECG WaveParse\n  ecg-waveparse setup [--python /path/to/python3.12] [--runtime-dir DIR] [--device auto|cpu|mps] [--quality fast|flagship]\n  ecg-waveparse doctor [--runtime-dir DIR] [--workspace-dir DIR] [--device auto|cpu|mps] [--quality fast|flagship]\n  ecg-waveparse digitize --input ECG.png --workspace-dir DIR [--runtime-dir DIR] [--device auto|cpu|mps] [--quality fast|flagship] [--mode production|trace] [--timeout-ms MS]")
+    console.log("ECGParse\n  ecgparse setup [--python /path/to/python3.12] [--runtime-dir DIR] [--device auto|cpu|mps] [--quality fast|flagship]\n  ecgparse doctor [--runtime-dir DIR] [--workspace-dir DIR] [--device auto|cpu|mps] [--quality fast|flagship]\n  ecgparse digitize --input ECG.png --workspace-dir DIR [--runtime-dir DIR] [--device auto|cpu|mps] [--quality fast|flagship] [--mode production|trace] [--timeout-ms MS]")
     if (command && command !== "--help") process.exitCode = 1
     return
   }

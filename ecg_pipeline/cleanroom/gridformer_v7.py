@@ -1,4 +1,4 @@
-"""WaveParse v0.7.0 `0%-D0` MIT-Safe Universal Lead Decoder (`WaveParseGridFormerV7`, 0 BatchNorm).
+"""ECGParse v0.7.0 `0%-D0` MIT-Safe Universal Lead Decoder (`ECGParseGridFormerV7`, 0 BatchNorm).
 
 Drop-in 8-channel `[R, G, B, prior, y_coord, ref5, ref1, ref_div]` (`[0, 1]`, `800x1600` = `80x80 mm`
 at `20.0 px/mm` X = `1.000 samp/px` @ 500 Hz, `10.0 px/mm` Y) universal decoder supporting BOTH
@@ -8,7 +8,7 @@ with **ZERO BatchNorm** for diverse 2-backbone MIT ensembles:
   - `swin_v2_b`     (`[128, 256, 512, 1024]`, Cycle 21 flagship shifted-window ViT)
   - `convnext_small` / `convnext_tiny` / `swin_v2_s` (lighter options & fast tests)
 
-Seven targeted architectural upgrades over `WaveParseGridFormerV6` (`v0.5.0`) driven directly by
+Seven targeted architectural upgrades over `ECGParseGridFormerV6` (`v0.5.0`) driven directly by
 the full 40-case Cycle 17 forensic autopsy:
   1. Unified pure-RGB ImageNet-1K BSD-3-Clause backbone interface (`ConvNeXt` + `SwinV2`, 0 BN).
   2. Registered internal ImageNet RGB normalization `(rgb - mean) / std` for pretrained encoder
@@ -40,7 +40,7 @@ from ecg_pipeline.cleanroom.models import (
     GRIDFORMER_V6_SPAN_X_MM,
     GRIDFORMER_V6_SPAN_Y_MM,
     GridGuidedShift2D,
-    WaveParseGridFormerV3,
+    ECGParseGridFormerV3,
     _ConvGnSiLU,
     FactorizedAttnBlock2D,
     GridShiftTokenizerV6,
@@ -247,7 +247,7 @@ class _DualPassGridShift2DV7(nn.Module):
         col_feat = self.p1_col_in(torch.cat([m0, m1, m2], dim=1).to(c1.dtype))
         col_ds = F.avg_pool1d(col_feat, kernel_size=2, stride=2) if (w4 >= 4 and w4 % 2 == 0) else col_feat
         pos_sym = 0.5 * (self.p1_pos_col + torch.flip(self.p1_pos_col, dims=[1]))
-        pos_c = WaveParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(col_ds.dtype)
+        pos_c = ECGParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(col_ds.dtype)
         col_tf = self.p1_col_tf(col_ds.transpose(1, 2) + pos_c).transpose(1, 2)
         if col_tf.shape[-1] != w4:
             col_tf = F.interpolate(col_tf, size=w4, mode="linear", align_corners=False)
@@ -330,7 +330,7 @@ class _DualPassGridShift2DV7(nn.Module):
         return out_s4, warped_extras, flows
 
 
-class WaveParseGridFormerV7(nn.Module):
+class ECGParseGridFormerV7(nn.Module):
     """Unified ConvNeXt / SwinV2 0%-D0 MIT Flagship Universal Lead Decoder (`800x1600`, 0 BatchNorm)."""
 
     def __init__(
@@ -553,7 +553,7 @@ class WaveParseGridFormerV7(nn.Module):
 
     def config_dict(self) -> dict[str, object]:
         return {
-            "arch": "WaveParseGridFormerV7",
+            "arch": "ECGParseGridFormerV7",
             "in_chans": self.in_chans,
             "backbone": self.backbone_name,
             "tf_depth": self.tf_depth,
@@ -613,7 +613,7 @@ class WaveParseGridFormerV7(nn.Module):
         h1 = self.refine_1d_local1(self.refine_1d_in(feat_1d))
         h_ds = F.avg_pool1d(h1, kernel_size=4, stride=4) if (w >= 8 and w % 4 == 0) else h1
         pos_sym = 0.5 * (self.refine_1d_pos + torch.flip(self.refine_1d_pos, dims=[1]))
-        pos_r = WaveParseGridFormerV3._interp_1d_pos(pos_sym, h_ds.shape[-1]).to(h_ds.dtype)
+        pos_r = ECGParseGridFormerV3._interp_1d_pos(pos_sym, h_ds.shape[-1]).to(h_ds.dtype)
         h_tf = self.refine_1d_tf(h_ds.transpose(1, 2) + pos_r).transpose(1, 2)
         if h_tf.shape[-1] != w:
             h_tf = F.interpolate(h_tf, size=w, mode="linear", align_corners=False)
@@ -692,10 +692,10 @@ class WaveParseGridFormerV7(nn.Module):
         if gc_s16.shape[-2:] != (h16, w16):
             gc_s16 = F.interpolate(gc_s16, size=(h16, w16), mode="bilinear", align_corners=False)
         f16 = self.fuse_s16(torch.cat([s16, gc_s16], dim=1))
-        px16 = WaveParseGridFormerV3._interp_1d_pos(0.5 * (self.pos_x16 + torch.flip(self.pos_x16, dims=[1])), w16).to(f16.dtype)
+        px16 = ECGParseGridFormerV3._interp_1d_pos(0.5 * (self.pos_x16 + torch.flip(self.pos_x16, dims=[1])), w16).to(f16.dtype)
         t16 = self.horiz_tf16(f16.permute(0, 2, 3, 1).reshape(b * h16, w16, 384) + px16)
         g16 = t16.reshape(b, h16, w16, 384).permute(0, 3, 1, 2).contiguous()
-        py16 = WaveParseGridFormerV3._interp_1d_pos(self.pos_y16, h16).to(g16.dtype)
+        py16 = ECGParseGridFormerV3._interp_1d_pos(self.pos_y16, h16).to(g16.dtype)
         tv16 = self.vert_tf16(g16.permute(0, 3, 2, 1).reshape(b * w16, h16, 384) + py16)
         g16 = tv16.reshape(b, w16, h16, 384).permute(0, 3, 2, 1).contiguous()
 
@@ -703,10 +703,10 @@ class WaveParseGridFormerV7(nn.Module):
         if gc_s8.shape[-2:] != (h8, w8):
             gc_s8 = F.interpolate(gc_s8, size=(h8, w8), mode="bilinear", align_corners=False)
         f8 = self.fuse_s8(torch.cat([s8, gc_s8], dim=1))
-        px8 = WaveParseGridFormerV3._interp_1d_pos(0.5 * (self.pos_x8 + torch.flip(self.pos_x8, dims=[1])), w8).to(f8.dtype)
+        px8 = ECGParseGridFormerV3._interp_1d_pos(0.5 * (self.pos_x8 + torch.flip(self.pos_x8, dims=[1])), w8).to(f8.dtype)
         t8 = self.horiz_tf8(f8.permute(0, 2, 3, 1).reshape(b * h8, w8, 224) + px8)
         g8 = t8.reshape(b, h8, w8, 224).permute(0, 3, 1, 2).contiguous()
-        py8 = WaveParseGridFormerV3._interp_1d_pos(self.pos_y8, h8).to(g8.dtype)
+        py8 = ECGParseGridFormerV3._interp_1d_pos(self.pos_y8, h8).to(g8.dtype)
         tv8 = self.vert_tf8(g8.permute(0, 3, 2, 1).reshape(b * w8, h8, 224) + py8)
         g8 = tv8.reshape(b, w8, h8, 224).permute(0, 3, 2, 1).contiguous()
 

@@ -56,15 +56,15 @@ type ResolvedCleanroomWeights = {
 }
 
 function resolveCleanroomWeights(quality: CleanroomQuality = "fast"): ResolvedCleanroomWeights | null {
-  const explicitDir = process.env.WAVEPARSE_CLEANROOM_WEIGHTS_DIR?.trim()
+  const explicitDir = process.env.ECGPARSE_CLEANROOM_WEIGHTS_DIR?.trim()
   const roots = explicitDir
     ? [explicitDir]
     : [
         process.env.OPEN_ECG_DIGITIZER_DIR?.trim()
           ? path.join(process.env.OPEN_ECG_DIGITIZER_DIR.trim(), "cleanroom")
           : undefined,
-        path.join(WORKSPACE_ROOT, ".external/waveparse-cleanroom-v1"),
-        "/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1",
+        path.join(WORKSPACE_ROOT, ".external/ecgparse-cleanroom-v1"),
+        "/Volumes/SeagatePort/alex/ECGParse-CleanRoom-v1",
       ].filter((x): x is string => Boolean(x))
 
   const firstExisting = (root: string, candidates: string[]): string | null => {
@@ -75,15 +75,21 @@ function resolveCleanroomWeights(quality: CleanroomQuality = "fast"): ResolvedCl
     return null
   }
 
-  // Primary v0.7.0 pure-MIT (0%-D0) hybrid stack (Cycle 27 GFv7.2), falling back to v0.6.0 GFv7.1 only if v0.7.0 absent:
+  // Primary v0.8.0 pure-MIT (0%-D0) hybrid stack (Cycle 27 GFv7.2), falling back to v0.6.0 GFv7.1 only if v0.8.0 absent:
   //   Fast Solo (~329 MiB): RectV5 + GridAlignerV10.1 (bilat 2.8/0.08) + GFv7.2 ConvNeXt-Base
   //   Flagship 2BB (+205 MiB): adds GFv7.2 SwinV2-Base for dual-backbone ensemble & selective-QA
   const rectV5Names = [
+    "v3/grid-rectifier-v5-zerod0/ecgparse-grid-rectifier-v5-fp16.pt",
+    "v3/grid-rectifier-v5-zerod0/ecgparse-grid-rectifier-v5-best-fp16.pt",
+    "ecgparse-grid-rectifier-v5-fp16.pt",
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-fp16.pt",
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-best-fp16.pt",
     "waveparse-grid-rectifier-v5-fp16.pt",
   ]
   const alignV101Names = [
+    "v3/grid-aligner-v101-adfcliff-zerod0/ecgparse-grid-aligner-v101-fp16.pt",
+    "v3/grid-aligner-v101-adfcliff-zerod0/ecgparse-grid-aligner-v10-best-fp16.pt",
+    "ecgparse-grid-aligner-v101-fp16.pt",
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v101-fp16.pt",
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v10-best-fp16.pt",
     "waveparse-grid-aligner-v101-fp16.pt",
@@ -91,11 +97,17 @@ function resolveCleanroomWeights(quality: CleanroomQuality = "fast"): ResolvedCl
   const decoderFamilies = [
     {
       primary: [
+        "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/ecgparse-gridformer-v72-convnext-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/ecgparse-gridformer-v7-convnext-base-best-fp16.pt",
+        "ecgparse-gridformer-v72-convnext-base-fp16.pt",
         "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v72-convnext-base-fp16.pt",
         "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
         "waveparse-gridformer-v72-convnext-base-fp16.pt",
       ],
       secondary: [
+        "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/ecgparse-gridformer-v72-swinv2-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/ecgparse-gridformer-v7-swin-v2-b-best-fp16.pt",
+        "ecgparse-gridformer-v72-swinv2-base-fp16.pt",
         "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v72-swinv2-base-fp16.pt",
         "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-best-fp16.pt",
         "waveparse-gridformer-v72-swinv2-base-fp16.pt",
@@ -103,11 +115,17 @@ function resolveCleanroomWeights(quality: CleanroomQuality = "fast"): ResolvedCl
     },
     {
       primary: [
+        "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/ecgparse-gridformer-v71-convnext-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/ecgparse-gridformer-v7-convnext-base-best-fp16.pt",
+        "ecgparse-gridformer-v71-convnext-base-fp16.pt",
         "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
         "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
         "waveparse-gridformer-v71-convnext-base-fp16.pt",
       ],
       secondary: [
+        "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/ecgparse-gridformer-v71-swinv2-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/ecgparse-gridformer-v7-swin-v2-b-latest-fp16.pt",
+        "ecgparse-gridformer-v71-swinv2-base-fp16.pt",
         "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
         "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-latest-fp16.pt",
         "waveparse-gridformer-v71-swinv2-base-fp16.pt",
@@ -159,23 +177,23 @@ function resolveCleanroomWeights(quality: CleanroomQuality = "fast"): ResolvedCl
 
   // Backward-compatible v0.5.0 pure-MIT fallback (RectV4 + self-aligning GFv6d)
   const rectNames = [
-    "v3/grid-rectifier-v4/waveparse-grid-rectifier-v4-fp16.pt",
-    "grid-rectifier/waveparse-grid-rectifier-v4-fp16.pt",
-    "waveparse-grid-rectifier-v4-fp16.pt",
+    "v3/grid-rectifier-v4/ecgparse-grid-rectifier-v4-fp16.pt",
+    "grid-rectifier/ecgparse-grid-rectifier-v4-fp16.pt",
+    "ecgparse-grid-rectifier-v4-fp16.pt",
   ]
   const selfAlignDecNames = [
-    "v3/lead-decoder-gridformer-v6d-zerod0/waveparse-gridformer-v6d-zerod0-fp16.pt",
-    "v3/lead-decoder-gridformer-v6d-zerod0/waveparse-gridformer-v6-best-fp16.pt",
-    "waveparse-gridformer-v6d-zerod0-fp16.pt",
+    "v3/lead-decoder-gridformer-v6d-zerod0/ecgparse-gridformer-v6d-zerod0-fp16.pt",
+    "v3/lead-decoder-gridformer-v6d-zerod0/ecgparse-gridformer-v6-best-fp16.pt",
+    "ecgparse-gridformer-v6d-zerod0-fp16.pt",
   ]
   // Internal local 3-stage stack (requires V7b crop aligner alongside Stage-2 V2e)
   const alignerNames = [
-    "v3/self-align-v7b-puredx/waveparse-self-align-v7b-bestd0-fp16.pt",
-    "waveparse-self-align-v7b-bestd0-fp16.pt",
+    "v3/self-align-v7b-puredx/ecgparse-self-align-v7b-bestd0-fp16.pt",
+    "ecgparse-self-align-v7b-bestd0-fp16.pt",
   ]
   const decNames = [
-    "v3/lead-decoder-v2e-stage2-v7b/waveparse-v2e-stage2-v7b-step2400-fp16.pt",
-    "waveparse-v2e-stage2-v7b-step2400-fp16.pt",
+    "v3/lead-decoder-v2e-stage2-v7b/ecgparse-v2e-stage2-v7b-step2400-fp16.pt",
+    "ecgparse-v2e-stage2-v7b-step2400-fp16.pt",
   ]
 
   let rectifier: string | null = null
@@ -299,7 +317,7 @@ type NeuralMetadata = {
 export type NeuralDecoderMode = "cleanroom" | "coat_vgg" | "stage2"
 
 export function configuredNeuralDecoderMode(quality: CleanroomQuality = "fast"): NeuralDecoderMode | null {
-  const raw = (process.env.WAVEPARSE_NEURAL_ENGINE ?? "auto").trim().toLowerCase()
+  const raw = (process.env.ECGPARSE_NEURAL_ENGINE ?? "auto").trim().toLowerCase()
   if (raw === "off" || raw === "false" || raw === "0" || raw === "legacy") {
     return null
   }
@@ -402,9 +420,9 @@ function buildCleanroomSubprocessEnv(requestedDevice?: string): NodeJS.ProcessEn
 
 function extractIntegrityError(stderr: string | undefined, code: number | string | undefined): string | null {
   const text = typeof stderr === "string" ? stderr : ""
-  const idx = text.lastIndexOf("WAVEPARSE_RUNTIME_INTEGRITY_ERROR:")
+  const idx = text.lastIndexOf("ECGPARSE_RUNTIME_INTEGRITY_ERROR:")
   if (idx >= 0) {
-    return text.slice(idx + "WAVEPARSE_RUNTIME_INTEGRITY_ERROR:".length).trim().split("\n")[0] || "Runtime integrity verification failed."
+    return text.slice(idx + "ECGPARSE_RUNTIME_INTEGRITY_ERROR:".length).trim().split("\n")[0] || "Runtime integrity verification failed."
   }
   if (code === RUNTIME_INTEGRITY_EXIT_CODE) {
     return text.trim().slice(-2000) || "Runtime integrity verification failed."
@@ -450,10 +468,10 @@ export class CleanroomWorkerSession {
       scriptPath,
       device,
       cleanroomWeights,
-      env.WAVEPARSE_VERIFY_RUNTIME_ENV ?? "",
-      env.WAVEPARSE_VERIFY_WEIGHTS_JSON ?? "",
-      env.WAVEPARSE_OCR_MODELS_JSON ?? "",
-      env.WAVEPARSE_EXPECTED_PYTHON ?? "",
+      env.ECGPARSE_VERIFY_RUNTIME_ENV ?? "",
+      env.ECGPARSE_VERIFY_WEIGHTS_JSON ?? "",
+      env.ECGPARSE_OCR_MODELS_JSON ?? "",
+      env.ECGPARSE_EXPECTED_PYTHON ?? "",
     ])
 
     if (this.child && this.child.exitCode === null && !this.child.killed && this.configKey === key) {
@@ -806,25 +824,25 @@ export async function tryNeuralDigitizeRun(
   const layout = meta.layout ?? "standard_3x4_with_r1"
   const isFlagshipCleanroom =
     decoderMode === "cleanroom" &&
-    meta.engine !== "waveparse_vector_pdf_lossless" &&
+    meta.engine !== "ecgparse_vector_pdf_lossless" &&
     (meta.quality === "flagship" || requestedQuality === "flagship" || Boolean(cleanroomWeights?.secondaryDecoder))
   const candidateId =
-    meta.engine === "waveparse_vector_pdf_lossless"
-      ? "waveparse-vector-pdf-lossless"
+    meta.engine === "ecgparse_vector_pdf_lossless"
+      ? "ecgparse-vector-pdf-lossless"
       : decoderMode === "cleanroom"
         ? isFlagshipCleanroom
-          ? "waveparse-cleanroom-mit-flagship"
-          : "waveparse-cleanroom-mit-v1"
+          ? "ecgparse-cleanroom-mit-flagship"
+          : "ecgparse-cleanroom-mit-v1"
         : decoderMode === "coat_vgg"
           ? "neural-densegrid-coat-vgg19"
           : "neural-densegrid-stage2"
   const candidateLabel =
-    meta.engine === "waveparse_vector_pdf_lossless"
-      ? "WaveParse Lossless Vector PDF (MIT)"
+    meta.engine === "ecgparse_vector_pdf_lossless"
+      ? "ECGParse Lossless Vector PDF (MIT)"
       : decoderMode === "cleanroom"
         ? isFlagshipCleanroom
-          ? "WaveParse Clean-Room MIT (Flagship 2-Backbone Ensemble)"
-          : "WaveParse Clean-Room MIT (Universal Any-Layout)"
+          ? "ECGParse Clean-Room MIT (Flagship 2-Backbone Ensemble)"
+          : "ECGParse Clean-Room MIT (Universal Any-Layout)"
         : decoderMode === "coat_vgg"
           ? "DenseGrid TPS + CoaT/VGG19 (1024px)"
           : "DenseGrid TPS + Stage 2 (fast)"
@@ -844,7 +862,7 @@ export async function tryNeuralDigitizeRun(
       ? cq.uncertaintySignals
       : undefined
 
-  // Map clinical quality warnings & per-lead coverage into WaveParse QA schema
+  // Map clinical quality warnings & per-lead coverage into ECGParse QA schema
   const warnings: DigitizerQaWarning[] = cq.warnings.map((w) => ({
     severity: cq.disposition === "review_required" || refuseAutomaticInterpretation ? "error" : "warning",
     message: w,
@@ -960,10 +978,10 @@ export async function tryNeuralDigitizeRun(
     },
     message:
       refuseAutomaticInterpretation
-        ? `WaveParse Neural (${candidateLabel}) flagged automatic interpretation refusal (${refusalReasons.join(", ") || cq.disposition}; ${paperSpeed} mm/s, ${gainMmPerMv} mm/mV, ${physicsSummary}). Source comparison is required before clinical use.`
+        ? `ECGParse Neural (${candidateLabel}) flagged automatic interpretation refusal (${refusalReasons.join(", ") || cq.disposition}; ${paperSpeed} mm/s, ${gainMmPerMv} mm/mV, ${physicsSummary}). Source comparison is required before clinical use.`
         : cq.disposition === "usable"
-          ? `WaveParse Neural (${candidateLabel}) completed locally (${paperSpeed} mm/s, ${gainMmPerMv} mm/mV, ${physicsSummary}). Visual verification against the source overlay is required before clinical use.`
-          : `WaveParse Neural (${candidateLabel}) completed with ${cq.warnings.length} clinical quality warning(s) (${paperSpeed} mm/s, ${gainMmPerMv} mm/mV, ${physicsSummary}). Compare the source overlay before clinical use.`,
+          ? `ECGParse Neural (${candidateLabel}) completed locally (${paperSpeed} mm/s, ${gainMmPerMv} mm/mV, ${physicsSummary}). Visual verification against the source overlay is required before clinical use.`
+          : `ECGParse Neural (${candidateLabel}) completed with ${cq.warnings.length} clinical quality warning(s) (${paperSpeed} mm/s, ${gainMmPerMv} mm/mV, ${physicsSummary}). Compare the source overlay before clinical use.`,
     layout,
     layoutCost: Number((1 - gridFrac).toFixed(4)),
     sampleRateHz: 500,
@@ -975,11 +993,11 @@ export async function tryNeuralDigitizeRun(
     selectedCandidateId: candidateId,
     digitizer: {
       engine:
-        meta.engine === "waveparse_vector_pdf_lossless"
-          ? "WaveParse-Vector-PDF-MIT"
+        meta.engine === "ecgparse_vector_pdf_lossless"
+          ? "ECGParse-Vector-PDF-MIT"
           : decoderMode === "cleanroom"
-            ? "WaveParse-CleanRoom-MIT"
-            : "WaveParse-Neural-3x4",
+            ? "ECGParse-CleanRoom-MIT"
+            : "ECGParse-Neural-3x4",
       selectedCandidateId: candidateId,
       candidates: [
         {

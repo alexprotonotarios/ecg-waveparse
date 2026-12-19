@@ -22,7 +22,7 @@ import scipy.io
 
 ALL_12_LEADS = ("I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6")
 DEFAULT_OPEN_DATA_ROOT = Path(__file__).resolve().parents[2] / ".external/challenge-2021-v1.0.3/training"
-DEFAULT_PACKED_BANK_DIR = Path("/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1/open-ecg-bank/packed")
+DEFAULT_PACKED_BANK_DIR = Path("/Volumes/SeagatePort/alex/ECGParse-CleanRoom-v1/open-ecg-bank/packed")
 OPEN_SUBDIRS = ("chapman_shaoxing", "cpsc_2018", "cpsc_2018_extra", "ningbo")
 
 
@@ -284,7 +284,7 @@ def _apply_camera_photometrics(img: np.ndarray, rng: np.random.Generator) -> np.
 
 
 # ---------------------------------------------------------------------------
-# Generator 1: Single-lead 512x1024 crop for WaveParseLeadDecoderNet (Model B)
+# Generator 1: Single-lead 512x1024 crop for ECGParseLeadDecoderNet (Model B)
 # ---------------------------------------------------------------------------
 
 LEAD_CROP_H = 512
@@ -511,7 +511,7 @@ def generate_lead_crop_sample(
 
 
 # ---------------------------------------------------------------------------
-# Generator 1b: High-Precision Native 500 Hz 512x1280 crop for WaveParseLeadDecoderV2
+# Generator 1b: High-Precision Native 500 Hz 512x1280 crop for ECGParseLeadDecoderV2
 # ---------------------------------------------------------------------------
 
 LEAD_V2_CROP_H = 512
@@ -655,7 +655,7 @@ def generate_lead_crop_sample_v2(
     ISOTROPIC physical canvas (px_x == px_y == dpi_px_mm in [5.8, 16.0] px/mm, matching real
     150-400 DPI hospital flatbeds & 12-MP phone photos!), applies camera blur/noise/JPEG/warp
     in physical isotropic space, and THEN Lanczos-resamples to (512, 1280) — matching
-    WaveParseCleanRoomDigitizer's inference crop warp 100% identically!
+    ECGParseCleanRoomDigitizer's inference crop warp 100% identically!
     """
     H_out, W_out = LEAD_V2_CROP_H, LEAD_V2_CROP_W  # 512 x 1280
     span_x_mm = 64.0   # 62.5 mm active (2.500 s @ 25 mm/s) + 0.75 mm pad each side
@@ -962,7 +962,7 @@ def generate_lead_crop_sample_v2(
         visibility[occ_x0:occ_x1] = 0.0
 
     # Apply realistic camera/scanner photometrics ON THE ISOTROPIC IMAGE.
-    # Since WaveParseCleanRoomDigitizer now extracts crops directly via single-warp Lanczos from untouched
+    # Since ECGParseCleanRoomDigitizer now extracts crops directly via single-warp Lanczos from untouched
     # original RGB, keep 85% sharp direct-Lanczos crops (only 15% 8 px/mm bilinear fallback blur) to
     # preserve razor-sharp QRS tips (QRS gain 0.995+)!
     img = _apply_camera_photometrics(img, rng)
@@ -1023,7 +1023,7 @@ def generate_lead_crop_sample_v3(
     bank: list[dict[str, np.ndarray]],
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
-    """Generate one high-resolution 6x768x1024 training sample for WaveParseLeadDecoderV3 (+ exact flow_gt!).
+    """Generate one high-resolution 6x768x1024 training sample for ECGParseLeadDecoderV3 (+ exact flow_gt!).
 
     Returns:
       - input:      (6, 768, 1024) float32 -> [R, G, B, baseline_prior, y_coord_norm, ref_grid_5mm_1mm]
@@ -1245,7 +1245,7 @@ def generate_lead_crop_sample_v4(
     bank: list[dict[str, np.ndarray]],
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
-    """Generate one high-resolution 6x768x1024 training sample for WaveParseLeadDecoderV4 (100% MIT).
+    """Generate one high-resolution 6x768x1024 training sample for ECGParseLeadDecoderV4 (100% MIT).
 
     Upgrades over v3 specifically targeting real hospital Emory flatbeds + curved phones:
       - Full RectifierV4 residual warp range (dx in [-0.55, +0.55] mm, dy in [-0.35, +0.35] mm):
@@ -1496,7 +1496,7 @@ def generate_lead_crop_sample_v4_clean(
     *,
     thermal_comb: bool = False,
 ) -> dict[str, np.ndarray]:
-    """Generate one pixel-aligned 5x768x1024 training sample for decoupled `WaveParseLeadDecoderConvNeXt`.
+    """Generate one pixel-aligned 5x768x1024 training sample for decoupled `ECGParseLeadDecoderConvNeXt`.
 
     Unlike v3/v4 grid-unwarping samples, `y_target` matches the rendered trace ink pixel-for-pixel
     (residual warp applied identically to image AND `y_target`), guaranteeing crisp <8.5 uV convergence
@@ -1753,7 +1753,7 @@ def generate_lead_crop_sample_convnext_grid(
     max_dy_mm: float = 0.28,
     fixed_phase: bool = False,
 ) -> dict[str, np.ndarray]:
-    """Generate one 6x768x1024 grid-conditioned sample for `WaveParseLeadDecoderConvNeXt(use_feature_flow=True)`.
+    """Generate one 6x768x1024 grid-conditioned sample for `ECGParseLeadDecoderConvNeXt(use_feature_flow=True)`.
 
     Key upgrades over `generate_lead_crop_sample_v4_clean`:
       1. 50% GE-style thermal vertical-comb strokes + wider thermal pen range (0.14..0.40 mm) to eliminate
@@ -2330,7 +2330,7 @@ def generate_crop_phase_sample(
 
 
 # ---------------------------------------------------------------------------
-# Generator 2: Curved/rotated whole-page ECG for WaveParseGridRectifierNet (Model A)
+# Generator 2: Curved/rotated whole-page ECG for ECGParseGridRectifierNet (Model A)
 # ---------------------------------------------------------------------------
 
 RECT_IMG_SIZE = 1024
@@ -2695,7 +2695,7 @@ def generate_rectifier_sample_v4(
     *,
     v5_realism: bool = False,
 ) -> dict[str, np.ndarray]:
-    """Generate one stride-1 full-resolution landscape sample (896 x 1152) for WaveParseGridRectifierV4/V5.
+    """Generate one stride-1 full-resolution landscape sample (896 x 1152) for ECGParseGridRectifierV4/V5.
 
     100% clean-room MIT on open CC0/CC-BY-4.0 clinical waveforms across ALL 5 layouts.
     When `v5_realism=True` (Iteration 23), adds GE dotted-pink minor grids, faint flatbed pink grids,

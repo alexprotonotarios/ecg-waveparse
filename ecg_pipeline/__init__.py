@@ -1,1 +1,1 @@
-"""WaveParse ECG digitization pipeline modules."""
+"""ECGParse ECG digitization pipeline modules."""

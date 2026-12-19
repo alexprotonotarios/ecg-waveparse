@@ -60,7 +60,7 @@ def write_leads_csv(path: Path, leads_uv: dict[str, np.ndarray], sample_rate_hz:
 
 
 def write_compact_segments_csv(dig: DigitizationOutput, out_path: Path, sample_rate_hz: float = 500.0) -> None:
-    """Write WaveParse compact per-lead segment CSV (each lead trimmed to its active non-NaN window)."""
+    """Write ECGParse compact per-lead segment CSV (each lead trimmed to its active non-NaN window)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     trimmed: dict[str, np.ndarray] = {}
     max_len = 0
@@ -91,12 +91,12 @@ def write_compact_segments_csv(dig: DigitizationOutput, out_path: Path, sample_r
             writer.writerow(row)
 
 
-def write_waveparse_uncertainty_csv(
+def write_ecgparse_uncertainty_csv(
     dig: DigitizationOutput,
     out_path: Path,
     sample_rate_hz: float = 500.0,
 ) -> dict[str, int]:
-    """Write WaveParse 10-column sample-level uncertainty CSV matching the Web UI / API contract."""
+    """Write ECGParse 10-column sample-level uncertainty CSV matching the Web UI / API contract."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     uncertain_count = 0
     missing_count = 0

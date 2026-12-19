@@ -11,7 +11,7 @@ import {
   tryClaimStoredRunProcessing, releaseStoredRunProcessingClaim,
   type RunRecord, type RunAssetKey,
 } from "../../src/lib/runs"
-import release from "../../config/waveparse-release.json"
+import release from "../../config/ecgparse-release.json"
 import { runtimeDirectory } from "./runtime-location"
 import { validateSegmentEvidence } from "../../src/lib/digitizer/segment-evidence"
 import { interpreterEvidence } from "../../src/lib/digitizer/interpreter-evidence"
@@ -108,11 +108,17 @@ async function verifiedResult(
     if (!run.sourceIdentity || !run.assets.canonicalCsv?.identity || !verified) throw new RequestError("invalid_evidence_contract", "Segment map lacks its source or signal identity.")
     validateSegmentEvidence(JSON.parse(verified.bytes.toString("utf8")), { sourceSha256: run.sourceIdentity.sha256, canonicalSha256: run.assets.canonicalCsv.identity.sha256 })
   }
-  let waveparse: Record<string, unknown> = { version: release.version, ...fallbackMeta }
-  try { waveparse = JSON.parse(await fs.readFile(path.join(WORKSPACE_ROOT, run.localPath, "waveparse.json"), "utf8")) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+  let ecgparse: Record<string, unknown> = { version: release.version, ...fallbackMeta }
+  try { ecgparse = JSON.parse(await fs.readFile(path.join(WORKSPACE_ROOT, run.localPath, "ecgparse.json"), "utf8")) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      try { ecgparse = JSON.parse(await fs.readFile(path.join(WORKSPACE_ROOT, run.localPath, "waveparse.json"), "utf8")) } catch (legacyError) {
+        if ((legacyError as NodeJS.ErrnoException).code !== "ENOENT") throw legacyError
+      }
+    } else {
+      throw error
+    }
   }
-  return { schemaVersion: release.schemaVersion, ...run, waveparse, assets }
+  return { schemaVersion: release.schemaVersion, ...run, ecgparse, assets }
 }
 
 function modelsForQuality(manifest: RuntimeManifest, quality: "fast" | "flagship"): RuntimeModelEntry[] {
@@ -144,7 +150,7 @@ async function checkRuntimeFast(
         throw new RequestError("runtime_unavailable", `Packaged resource integrity mismatch: ${relative}`)
       }
     }
-    const manifestBytes = await fs.readFile(path.join(RESOURCE_ROOT, "config", "waveparse-runtime.json"))
+    const manifestBytes = await fs.readFile(path.join(RESOURCE_ROOT, "config", "ecgparse-runtime.json"))
     cachedRuntimeHash = createHash("sha256").update(manifestBytes).digest("hex")
     cachedManifest = JSON.parse(manifestBytes.toString("utf8")) as RuntimeManifest
     payloadVerified = true
@@ -162,7 +168,7 @@ async function checkRuntimeFast(
   if (requestedDevice === "mps" && target !== "darwin-arm64") {
     throw new RequestError("runtime_unavailable", "The requested device is unsupported.")
   }
-  const setupHint = `Run ecg-waveparse setup${requestedQuality === "flagship" ? " --quality flagship" : ""}, then doctor.`
+  const setupHint = `Run ecgparse setup${requestedQuality === "flagship" ? " --quality flagship" : ""}, then doctor.`
   let receipt: { manifestSha256?: string; target?: string }
   try {
     receipt = JSON.parse(await fs.readFile(path.join(runtimeDir, "installed.json"), "utf8"))
@@ -201,7 +207,7 @@ async function checkRuntimeFast(
       if (optionalPaths.has(model.path)) {
         throw new RequestError(
           "runtime_unavailable",
-          `Optional flagship MIT model missing or invalid: ${model.path}. Run 'ecg-waveparse setup --quality flagship' to install it.`
+          `Optional flagship MIT model missing or invalid: ${model.path}. Run 'ecgparse setup --quality flagship' to install it.`
         )
       }
       throw new RequestError("runtime_unavailable", `${setupHint} Clean-room MIT model missing or invalid: ${model.path}`)
@@ -212,16 +218,17 @@ async function checkRuntimeFast(
   // Exact SHA-256 verification of every .pt checkpoint happens on the single read inside
   // `_load_cleanroom_checkpoint`, and CPython/OCR ONNX SHA-256 verification happens in-process
   // inside `digitize_cleanroom.py`—eliminating redundant 560 MB double-reads & doctor subprocesses.
-  process.env.WAVEPARSE_VERIFY_RUNTIME_ENV = "1"
-  process.env.WAVEPARSE_EXPECTED_PYTHON = manifest.python
-  process.env.WAVEPARSE_VERIFY_WEIGHTS_JSON = JSON.stringify(verifyWeightsMap)
-  process.env.WAVEPARSE_OCR_MODELS_JSON = JSON.stringify(manifest.ocrModels ?? [])
+  process.env.ECGPARSE_VERIFY_RUNTIME_ENV = "1"
+  process.env.ECGPARSE_EXPECTED_PYTHON = manifest.python
+  process.env.ECGPARSE_VERIFY_WEIGHTS_JSON = JSON.stringify(verifyWeightsMap)
+  process.env.ECGPARSE_OCR_MODELS_JSON = JSON.stringify(manifest.ocrModels ?? [])
 
   return { runtimeHash }
 }
 
 async function recoverInterruptedRun(current: RunRecord | null) {
-  if (current?.processing?.state !== "running" || !current.processing.ownerId?.startsWith("waveparse-")) return current
+  const ownerId = current?.processing?.ownerId
+  if (current?.processing?.state !== "running" || !(ownerId?.startsWith("ecgparse-") || ownerId?.startsWith("waveparse-"))) return current
   const owner = `recovery-${process.pid}-${randomUUID()}`
   // Only reclaim a dead local owner; elapsed time alone cannot steal a live run.
   if (!await tryClaimStoredRunProcessing({ id: current.id, ownerId: owner, staleAfterMs: Number.MAX_SAFE_INTEGER })) return current
@@ -260,7 +267,7 @@ async function handleRequest(
   const fallbackMeta = { runtimeManifestSha256: cachedRuntimeHash, device: "auto", mode: "production" as const, quality: "fast" as const }
   if (operation === "get" || operation === "review" || operation === "evidence") {
     const id = textField(request, "runId")
-    if (!/^run_[a-zA-Z0-9_-]+$/.test(id)) throw new RequestError("invalid_request", "Invalid WaveParse run ID.")
+    if (!/^run_[a-zA-Z0-9_-]+$/.test(id)) throw new RequestError("invalid_request", "Invalid ECGParse run ID.")
     const current = await recoverInterruptedRun(await getRun(id))
     if (operation === "get") return verifiedResult(current, fallbackMeta)
     if (operation === "evidence") {
@@ -298,9 +305,9 @@ async function handleRequest(
   const quality: "fast" | "flagship" = request.quality === "flagship" ? "flagship" : "fast"
   const runtimeDir = request.runtimeDir ? path.resolve(textField(request, "runtimeDir")) : runtimeDirectory(RESOURCE_ROOT)
   process.env.OPEN_ECG_DIGITIZER_DIR = path.join(runtimeDir, "engine")
-  process.env.WAVEPARSE_CLEANROOM_WEIGHTS_DIR = path.join(runtimeDir, "engine", "cleanroom")
-  process.env.WAVEPARSE_NEURAL_ENGINE = "cleanroom"
-  process.env.WAVEPARSE_CLEANROOM_ONLY = "1"
+  process.env.ECGPARSE_CLEANROOM_WEIGHTS_DIR = path.join(runtimeDir, "engine", "cleanroom")
+  process.env.ECGPARSE_NEURAL_ENGINE = "cleanroom"
+  process.env.ECGPARSE_CLEANROOM_ONLY = "1"
   process.env.ECG_DIGITIZER_DEVICE = requestedDevice
 
   let stageStarted = performance.now()
@@ -320,15 +327,15 @@ async function handleRequest(
   let run = await createStoredRunFromBytes({ id: `run_${randomUUID().replaceAll("-", "")}`, fileName: path.basename(source), bytes, captureQuality })
   stageDurationsMs.source_admission = performance.now() - stageStarted
   activeId = run.id
-  const owner = `waveparse-${process.pid}-${randomUUID()}`
+  const owner = `ecgparse-${process.pid}-${randomUUID()}`
   if (!await tryClaimStoredRunProcessing({ id: run.id, ownerId: owner, staleAfterMs: Number(timeoutMs) + 60_000, now: Date.now() })) throw new RequestError("run_busy", "Another process is using this run.")
   const startedAt = new Date().toISOString()
   run.processing = { version: 1, state: "running", attempt: 1, recoveryCount: 0, queuedAt: startedAt, startedAt, heartbeatAt: startedAt, deadlineAt: new Date(Date.now() + Number(timeoutMs)).toISOString(), timeoutMs: Number(timeoutMs), ownerId: owner }
   run.status = "running"
   await saveRun(run)
   let resolvedDevice: string = requestedDevice
-  const waveparseMetaPath = path.join(WORKSPACE_ROOT, run.localPath, "waveparse.json")
-  await fs.writeFile(waveparseMetaPath, JSON.stringify({ version: release.version, runtimeManifestSha256: runtimeHash, device: resolvedDevice, requestedDevice, mode, quality }), { mode: 0o600 })
+  const ecgparseMetaPath = path.join(WORKSPACE_ROOT, run.localPath, "ecgparse.json")
+  await fs.writeFile(ecgparseMetaPath, JSON.stringify({ version: release.version, runtimeManifestSha256: runtimeHash, device: resolvedDevice, requestedDevice, mode, quality }), { mode: 0o600 })
   output({ type: "started", runId: run.id })
   let timedOut = false
   let integrityError: CleanroomRuntimeIntegrityError | null = null
@@ -369,14 +376,14 @@ async function handleRequest(
     const policyAbstention = run.status === "failed" && run.publicationDecision?.outcome === "failed"
     run.processing = { ...run.processing!, state: run.status === "timed_out" ? "timed_out" : run.status === "failed" ? "failed" : "completed", finishedAt: run.updatedAt, ...(run.status === "failed" && !policyAbstention ? { failureCode: "worker_failure" as const } : {}), ...(timedOut ? { failureCode: "job_timeout" as const } : {}) }
     try {
-      await fs.writeFile(waveparseMetaPath, JSON.stringify({ version: release.version, runtimeManifestSha256: runtimeHash, device: resolvedDevice, requestedDevice, mode, quality }), { mode: 0o600 })
+      await fs.writeFile(ecgparseMetaPath, JSON.stringify({ version: release.version, runtimeManifestSha256: runtimeHash, device: resolvedDevice, requestedDevice, mode, quality }), { mode: 0o600 })
       await saveRun(run)
     } finally { await releaseStoredRunProcessingClaim(run.id, owner) }
   }
   if (integrityError) {
     throw new RequestError(
       "runtime_unavailable",
-      `Run ecg-waveparse setup${quality === "flagship" ? " --quality flagship" : ""}, then doctor. ${integrityError.message}`
+      `Run ecgparse setup${quality === "flagship" ? " --quality flagship" : ""}, then doctor. ${integrityError.message}`
     )
   }
   if (controller.signal.aborted && !timedOut) throw new RequestError("cancelled", "Digitization cancelled; admitted source preserved.")

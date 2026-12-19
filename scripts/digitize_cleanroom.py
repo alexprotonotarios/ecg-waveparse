@@ -1,9 +1,9 @@
-"""Standalone 100% MIT WaveParse Clean-Room ECG Digitizer CLI.
+"""Standalone 100% MIT ECGParse Clean-Room ECG Digitizer CLI.
 
 Handles ANY clinical 12-lead ECG input without third-party neural repositories or Kaggle checkpoints:
   1. Native digital vector PDFs -> Pure-Python lossless path extractor (< 0.1 s, ~5 uV RMSE).
   2. Scanned PDFs, flatbed scans, curved/rotated phone photos in ANY layout
-     (3x4+1r, 3x4+3r, 6x2, Cabrera 6x2, 12x1) -> WaveParseGridRectifierV5 + GridAlignerV10.1 + GridFormerV7.2 (MIT).
+     (3x4+1r, 3x4+3r, 6x2, Cabrera 6x2, 12x1) -> ECGParseGridRectifierV5 + GridAlignerV10.1 + GridFormerV7.2 (MIT).
 
 Writes:
   - canonical-uv.csv, segments-500hz.csv, confidence.csv, uncertainty-500hz.csv
@@ -43,12 +43,12 @@ from ecg_pipeline.cleanroom.io_utils import (
     render_source_overlay,
     write_compact_segments_csv,
     write_leads_csv,
-    write_waveparse_uncertainty_csv,
+    write_ecgparse_uncertainty_csv,
 )
 from ecg_pipeline.cleanroom.pipeline import (
     PUBLIC_MIT_V07_BILAT_DX_MM,
     PUBLIC_MIT_V07_BILAT_RANGE_MM,
-    WaveParseCleanRoomDigitizer,
+    ECGParseCleanRoomDigitizer,
     resolve_public_mit_weights,
 )
 from ecg_pipeline.downstream_export import (
@@ -80,10 +80,10 @@ def _verify_runtime_integrity_env(requested_device: str) -> None:
     explicitly requested, and SHA-256 of pinned RapidOCR ONNX models. Clean-room .pt weights
     are SHA-256-verified on the exact read bytes inside `_load_cleanroom_checkpoint`.
     """
-    if os.environ.get("WAVEPARSE_VERIFY_RUNTIME_ENV") != "1":
+    if os.environ.get("ECGPARSE_VERIFY_RUNTIME_ENV") != "1":
         return
 
-    expected_py = os.environ.get("WAVEPARSE_EXPECTED_PYTHON", "").strip()
+    expected_py = os.environ.get("ECGPARSE_EXPECTED_PYTHON", "").strip()
     if expected_py:
         if platform.python_implementation() != "CPython":
             raise RuntimeIntegrityError("CPython is required.")
@@ -98,14 +98,14 @@ def _verify_runtime_integrity_env(requested_device: str) -> None:
     if requested_device == "mps" and not torch.backends.mps.is_available():
         raise RuntimeIntegrityError("MPS is unavailable.")
 
-    ocr_raw = os.environ.get("WAVEPARSE_OCR_MODELS_JSON", "").strip()
+    ocr_raw = os.environ.get("ECGPARSE_OCR_MODELS_JSON", "").strip()
     if ocr_raw:
         try:
             ocr_models = json.loads(ocr_raw)
         except Exception as exc:
-            raise RuntimeIntegrityError(f"Invalid WAVEPARSE_OCR_MODELS_JSON: {exc}") from exc
+            raise RuntimeIntegrityError(f"Invalid ECGPARSE_OCR_MODELS_JSON: {exc}") from exc
         if not isinstance(ocr_models, list):
-            raise RuntimeIntegrityError("WAVEPARSE_OCR_MODELS_JSON must be a JSON array.")
+            raise RuntimeIntegrityError("ECGPARSE_OCR_MODELS_JSON must be a JSON array.")
         try:
             import onnxruntime as ort
             ort.disable_telemetry_events()
@@ -124,7 +124,7 @@ def _verify_runtime_integrity_env(requested_device: str) -> None:
                 raise RuntimeIntegrityError(f"OCR model integrity mismatch: {model.get('path')}")
 
 
-def _build_digitizer(args: argparse.Namespace) -> WaveParseCleanRoomDigitizer:
+def _build_digitizer(args: argparse.Namespace) -> ECGParseCleanRoomDigitizer:
     explicit_any = any(
         (args.rectifier_weights, args.decoder_weights, args.secondary_decoder_weights, args.crop_aligner_weights)
     )
@@ -149,7 +149,7 @@ def _build_digitizer(args: argparse.Namespace) -> WaveParseCleanRoomDigitizer:
             bilat_dx = 0.0
 
     try:
-        return WaveParseCleanRoomDigitizer(
+        return ECGParseCleanRoomDigitizer(
             rectifier_weights=Path(args.rectifier_weights) if args.rectifier_weights else None,
             decoder_weights=Path(args.decoder_weights) if args.decoder_weights else None,
             secondary_decoder_weights=Path(args.secondary_decoder_weights) if args.secondary_decoder_weights else None,
@@ -170,7 +170,7 @@ def _build_digitizer(args: argparse.Namespace) -> WaveParseCleanRoomDigitizer:
                 "integrity mismatch",
                 "Unregistered clean-room MIT model",
                 "symlink refused",
-                "WAVEPARSE_VERIFY_WEIGHTS_JSON",
+                "ECGPARSE_VERIFY_WEIGHTS_JSON",
             )
         ):
             raise RuntimeIntegrityError(msg) from exc
@@ -181,7 +181,7 @@ def _digitize_single(
     in_path: Path,
     out_dir: Path,
     *,
-    get_digitizer: Callable[[], WaveParseCleanRoomDigitizer],
+    get_digitizer: Callable[[], ECGParseCleanRoomDigitizer],
     render_layout: str = "3x4_r1",
     paper_speed_mm_s: float | None = None,
     gain_mm_mv: float | None = None,
@@ -203,12 +203,12 @@ def _digitize_single(
                 confidence=vec.confidence,
                 orig_xy_by_segment={},
                 elapsed_seconds=time.monotonic() - t0,
-                metadata={"decoder": "waveparse_vector_pdf_lossless", "license": "MIT", "device": "cpu"},
+                metadata={"decoder": "ecgparse_vector_pdf_lossless", "license": "MIT", "device": "cpu"},
             )
             write_leads_csv(out_dir / "canonical-uv.csv", vec.leads_uv, sample_rate_hz=vec.sample_rate_hz)
             write_leads_csv(out_dir / "confidence.csv", vec.confidence, sample_rate_hz=vec.sample_rate_hz)
             write_compact_segments_csv(vec_dig, out_dir / "segments-500hz.csv", sample_rate_hz=vec.sample_rate_hz)
-            unc_stats = write_waveparse_uncertainty_csv(vec_dig, out_dir / "uncertainty-500hz.csv", sample_rate_hz=vec.sample_rate_hz)
+            unc_stats = write_ecgparse_uncertainty_csv(vec_dig, out_dir / "uncertainty-500hz.csv", sample_rate_hz=vec.sample_rate_hz)
             render_any_layout_paper(
                 vec.leads_uv,
                 out_dir / "paper-render.png",
@@ -217,7 +217,7 @@ def _digitize_single(
                 paper_speed_mm_s=vec.paper_speed_mm_s,
                 gain_mm_mv=vec.gain_mm_mv,
                 short_ii_uv=vec.short_ii_uv,
-                title=f"{in_path.name} (WaveParse Lossless Vector PDF -> {render_layout})",
+                title=f"{in_path.name} (ECGParse Lossless Vector PDF -> {render_layout})",
             )
             try:
                 pdf_rgb = rasterize_pdf_to_rgb(in_path, dpi=150)
@@ -248,13 +248,13 @@ def _digitize_single(
                     out_dir / "downstream-ecg.json",
                     sample_rate_hz=vec.sample_rate_hz,
                     source_layout=vec.layout,
-                    engine="WaveParse-Vector-PDF-MIT",
+                    engine="ECGParse-Vector-PDF-MIT",
                     calibration=cal_dict,
                     clinical_quality=cq,
                     short_ii_uv=vec.short_ii_uv,
                 )
             meta = {
-                "engine": "waveparse_vector_pdf_lossless",
+                "engine": "ecgparse_vector_pdf_lossless",
                 "license": "MIT",
                 "layout": vec.layout,
                 "inputImage": str(in_path),
@@ -291,7 +291,7 @@ def _digitize_single(
     write_leads_csv(out_dir / "canonical-uv.csv", dig.leads_uv, sample_rate_hz=eff_fs)
     write_leads_csv(out_dir / "confidence.csv", dig.confidence, sample_rate_hz=eff_fs)
     write_compact_segments_csv(dig, out_dir / "segments-500hz.csv", sample_rate_hz=eff_fs)
-    unc_stats = write_waveparse_uncertainty_csv(dig, out_dir / "uncertainty-500hz.csv", sample_rate_hz=eff_fs)
+    unc_stats = write_ecgparse_uncertainty_csv(dig, out_dir / "uncertainty-500hz.csv", sample_rate_hz=eff_fs)
     render_source_overlay(rgb, dig, out_dir / "source-overlay.png")
     render_any_layout_paper(
         dig.leads_uv,
@@ -301,7 +301,7 @@ def _digitize_single(
         paper_speed_mm_s=speed,
         gain_mm_mv=gain,
         short_ii_uv=dig.short_ii_uv,
-        title=f"{in_path.name} (WaveParse Clean-Room MIT {det.layout_name} -> {render_layout})",
+        title=f"{in_path.name} (ECGParse Clean-Room MIT {det.layout_name} -> {render_layout})",
     )
     cal_dict = dict(dig.metadata.get("calibration") or {})
     cal_dict.setdefault("paperSpeedMmPerSecond", speed)
@@ -326,7 +326,7 @@ def _digitize_single(
             out_dir / "downstream-ecg.json",
             sample_rate_hz=eff_fs,
             source_layout=det.layout_name,
-            engine="WaveParse-CleanRoom-MIT-v1",
+            engine="ECGParse-CleanRoom-MIT-v1",
             calibration=cal_dict,
             clinical_quality=cq,
             short_ii_uv=dig.short_ii_uv,
@@ -334,7 +334,7 @@ def _digitize_single(
     decoder_meta = dict(dig.metadata)
     decoder_meta.setdefault("device", str(cr.decoder.device.type))
     meta = {
-        "engine": "waveparse_cleanroom_mit_v1",
+        "engine": "ecgparse_cleanroom_mit_v1",
         "license": "MIT",
         "quality": cr.quality_preset,
         "layout": det.layout_name,
@@ -363,7 +363,7 @@ def _run_worker_stdio(args: argparse.Namespace) -> None:
             _verify_runtime_integrity_env(args.device)
             cr = _build_digitizer(args)
         except RuntimeIntegrityError as exc:
-            print(f"WAVEPARSE_RUNTIME_INTEGRITY_ERROR: {exc}", file=sys.stderr, flush=True)
+            print(f"ECGPARSE_RUNTIME_INTEGRITY_ERROR: {exc}", file=sys.stderr, flush=True)
             emit({"type": "fatal", "code": "runtime_unavailable", "error": str(exc)})
             sys.exit(RUNTIME_INTEGRITY_EXIT_CODE)
         except Exception as exc:
@@ -413,7 +413,7 @@ def _run_worker_stdio(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="WaveParse Clean-Room MIT 12-lead ECG digitizer.")
+    ap = argparse.ArgumentParser(description="ECGParse Clean-Room MIT 12-lead ECG digitizer.")
     ap.add_argument("input", nargs="?", default=None, help="Path to untouched ECG image (PNG/JPEG/WebP/TIFF) or PDF.")
     ap.add_argument("--out-dir", default=None, help="Output directory for digitized exports.")
     ap.add_argument("--worker-stdio", action="store_true", help="Run persistent warm JSON-lines worker on stdin/stdout.")
@@ -490,9 +490,9 @@ def main() -> None:
 
     try:
         _verify_runtime_integrity_env(args.device)
-        cached_cr: list[WaveParseCleanRoomDigitizer] = []
+        cached_cr: list[ECGParseCleanRoomDigitizer] = []
 
-        def _get_cr() -> WaveParseCleanRoomDigitizer:
+        def _get_cr() -> ECGParseCleanRoomDigitizer:
             if not cached_cr:
                 cached_cr.append(_build_digitizer(args))
             return cached_cr[0]
@@ -508,7 +508,7 @@ def main() -> None:
             export_json=args.export_json,
         )
     except RuntimeIntegrityError as exc:
-        print(f"WAVEPARSE_RUNTIME_INTEGRITY_ERROR: {exc}", file=sys.stderr, flush=True)
+        print(f"ECGPARSE_RUNTIME_INTEGRITY_ERROR: {exc}", file=sys.stderr, flush=True)
         sys.exit(RUNTIME_INTEGRITY_EXIT_CODE)
 
     print(json.dumps(meta, indent=2))

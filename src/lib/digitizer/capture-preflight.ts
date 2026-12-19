@@ -80,7 +80,7 @@ export async function preflightCaptureBytes({
           label: "PDF ECG document",
           status: "pass",
           detail:
-            "PDF verified. WaveParse uses lossless vector extraction when available or 300-DPI raster digitization.",
+            "PDF verified. ECGParse uses lossless vector extraction when available or 300-DPI raster digitization.",
         },
       ],
     }

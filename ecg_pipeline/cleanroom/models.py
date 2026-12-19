@@ -1,17 +1,17 @@
-"""Clean-room MIT-licensed PyTorch architectures for WaveParse v1.
+"""Clean-room MIT-licensed PyTorch architectures for ECGParse v1.
 
 Both models use standard torchvision ResNet-34 encoders (BSD-3-Clause ImageNet-1K
 initialization) with lightweight multi-scale FPN/UNet decoders, requiring zero
 third-party model repositories (no timm, no smp, no Kaggle checkpoints).
 
-  1. WaveParseGridRectifierNet (~24M params, ~48 MB fp16):
+  1. ECGParseGridRectifierNet (~24M params, ~48 MB fp16):
      Layout-agnostic 2D ECG paper-grid & orientation network.
      Predicts 4-way orientation (0/90/180/270 deg), foreground paper mask,
      5-mm horizontal/vertical gridlines, 5-mm grid intersections, and local
      5-mm paper axis step vectors (dx, dy) for Thin-Plate Spline unwarping
      of curved/wrinkled phone photos in ANY layout (3x4, 6x2, 12x1, Cabrera).
 
-  2. WaveParseLeadDecoderNet (~24M params, ~48 MB fp16):
+  2. ECGParseLeadDecoderNet (~24M params, ~48 MB fp16):
      Universal single-lead column-heatmap & visibility decoder.
      Input: 4-channel (RGB + baseline Gaussian prior) 512x1024 crop covering
             ±4.0 mV (80 mm) vertical x 2.5 s (62.5 mm + 1.5 mm pad) horizontal.
@@ -81,7 +81,7 @@ def _make_resnet34_encoder(in_chans: int = 3, pretrained: bool = True) -> nn.Mod
     return net
 
 
-class WaveParseGridRectifierNet(nn.Module):
+class ECGParseGridRectifierNet(nn.Module):
     """Layout-agnostic 2D paper-grid & orientation rectifier network.
 
     Input:  (B, 3, H, W) normalized RGB (default H=W=768)
@@ -140,7 +140,7 @@ class WaveParseGridRectifierNet(nn.Module):
         return {"orientation_logits": orient, "maps": maps}
 
 
-class WaveParseGridRectifierV4(nn.Module):
+class ECGParseGridRectifierV4(nn.Module):
     """v0.3.0 High-Resolution Stride-1 Layout-Agnostic 5-mm Intersection & Phase Rectifier (100% MIT, ~49 MB fp16).
 
     Full-resolution stride-1 UNet (ResNet-34 + fine_s1 + up0) running at landscape 896x1152 (train)
@@ -208,7 +208,7 @@ class WaveParseGridRectifierV4(nn.Module):
         return {"orientation_logits": orient, "maps": maps}
 
 
-class WaveParseLeadDecoderNet(nn.Module):
+class ECGParseLeadDecoderNet(nn.Module):
     """Universal single-lead column-heatmap & visibility decoder.
 
     Input:  (B, 4, H, W) where ch 0..2 = RGB [0,1] and ch 3 = baseline prior [0,1]
@@ -1286,7 +1286,7 @@ class DirectGridCorrPyramid(nn.Module):
         return gc_s4, gc_s2, gc_s1, feat_flow_mm
 
 
-class WaveParseLeadDecoderV2(nn.Module):
+class ECGParseLeadDecoderV2(nn.Module):
     """v0.3.0 High-Precision Universal Single-Lead Decoder (100% clean-room MIT, ~54-58 MB fp16).
 
     Dual-branch ResNet-34 + Full-Resolution Stride-1 Fine Stem + Global 2D Self-Attention (stride 32)
@@ -1592,14 +1592,14 @@ class WaveParseLeadDecoderV2(nn.Module):
         return out
 
 
-class WaveParseCropPhaseAlignNet(nn.Module):
+class ECGParseCropPhaseAlignNet(nn.Module):
     """v0.3.0 High-Resolution In-Crop 5-mm Grid Phase Micro-Aligner (100% clean-room MIT, ~24 MB fp16).
 
     Operates on each 64 mm x 80 mm lead crop at 320 x 640 (10.0 px/mm horizontal, 4.0 px/mm vertical —
     2.2x finer than whole-page rectification!) and predicts dense [grid_logit, cos_x, sin_x, cos_y, sin_y]
     for the paper's true 5-mm grid phase. Closed-form complex phase differencing yields the exact sub-0.02 mm
     residual 2D displacement field (dx_mm, dy_mm) to compose into the single-warp Lanczos crop before
-    WaveParseLeadDecoderV2 — eliminating residual Stage-1 wrinkles, scale drift, and per-box printer jitter!
+    ECGParseLeadDecoderV2 — eliminating residual Stage-1 wrinkles, scale drift, and per-box printer jitter!
     """
 
     def __init__(
@@ -1786,7 +1786,7 @@ class MicroGridSTN(nn.Module):
         return rgb_aligned, flow_mm
 
 
-class WaveParseLeadDecoderV3(nn.Module):
+class ECGParseLeadDecoderV3(nn.Module):
     """v0.3.0 High-Resolution ConvNeXt-Tiny + Differentiable MicroGridSTN Lead Decoder (~68 MB fp16, 100% MIT).
 
     Upgrades over V2:
@@ -2148,7 +2148,7 @@ class CascadedShiftAlign2D(nn.Module):
         return out, flow_mm, {"logits_xc": logits_xc, "logits_xf": logits_xf, "logits_y": logits_y}
 
 
-class WaveParseLeadDecoderV4(nn.Module):
+class ECGParseLeadDecoderV4(nn.Module):
     """v0.3.0 Grid-Aligned Multi-Scale Transformer + ShiftAlignGate2D Decoder (100% clean-room MIT, ~72 MB fp16).
 
     Input:  (B, 6, 768, 1024) -> [R, G, B, baseline_prior, y_coord_norm, ref_grid_5mm_1mm]
@@ -2279,10 +2279,10 @@ class WaveParseLeadDecoderV4(nn.Module):
         }
 
 
-class WaveParseLeadDecoderConvNeXt(nn.Module):
+class ECGParseLeadDecoderConvNeXt(nn.Module):
     """v0.3.0 High-Resolution Decoupled ConvNeXt-Tiny Lead Decoder (100% clean-room MIT, ~70 MB fp16).
 
-    Combines WaveParseLeadDecoderV2's proven aligned stride-1/2/4/8/16/32 + Global-2D/Axial-16 Transformer +
+    Combines ECGParseLeadDecoderV2's proven aligned stride-1/2/4/8/16/32 + Global-2D/Axial-16 Transformer +
     dilated 1D QRS un-blunting head (`refine_1d`) with an ImageNet-1K pretrained ConvNeXt-Tiny backbone
     (7x7 depthwise kernels) at 1.56x finer vertical resolution (768 x 1024 = 10.0 uV/px, ±3.84 mV).
 
@@ -2605,7 +2605,7 @@ class WaveParseLeadDecoderConvNeXt(nn.Module):
         return out
 
 
-class WaveParseCostVolumeGridAligner(nn.Module):
+class ECGParseCostVolumeGridAligner(nn.Module):
     """100% Clean-Room MIT Windowed-NCC Cost-Volume Grid-to-Template Unwarper (~1.4M params, ~2.8 MB fp16).
 
     Computes multi-scale **Windowed Local Normalized Cross-Correlation (NCC)** between:
@@ -2816,7 +2816,7 @@ class WaveParseCostVolumeGridAligner(nn.Module):
         }
 
 
-class WaveParseCostVolumeGridAlignerV3(nn.Module):
+class ECGParseCostVolumeGridAlignerV3(nn.Module):
     """100% Clean-Room MIT Full-Res 12 px/mm Dual-Scale (5-mm + 1-mm Vernier) Windowed-NCC Aligner (~1.9M / 3.8 MB fp16).
 
     Solves v2's 0.25-mm sub-bin damping on faint dotted GE flatbeds by operating at full 384x768 (12.0 px/mm X,
@@ -2917,7 +2917,7 @@ class WaveParseCostVolumeGridAlignerV3(nn.Module):
         rgb = x[:, :3]
         ref5 = x[:, 3:4].float()
         ref1 = x[:, 4:5].float() if x.shape[1] >= 5 else ref5
-        det_g = WaveParseCostVolumeGridAligner._fixed_grid_channels(rgb)  # (B, 4, H, W)
+        det_g = ECGParseCostVolumeGridAligner._fixed_grid_channels(rgb)  # (B, 4, H, W)
         img_in = torch.cat([rgb, det_g.to(rgb.dtype)], dim=1)
 
         f_i1 = self.img_s1(img_in)  # (B, 24, H, W)     = 384x768 (12 px/mm X)
@@ -2929,9 +2929,9 @@ class WaveParseCostVolumeGridAlignerV3(nn.Module):
         ref5_s2 = F.avg_pool2d(ref5, kernel_size=2, stride=2)
         ref5_s4 = F.avg_pool2d(ref5_s2, kernel_size=2, stride=2)
 
-        zsc = WaveParseCostVolumeGridAligner._spatial_zscore
-        ncc_x = WaveParseCostVolumeGridAligner._windowed_ncc_1d_x
-        ncc_y = WaveParseCostVolumeGridAligner._windowed_ncc_1d_y
+        zsc = ECGParseCostVolumeGridAligner._spatial_zscore
+        ncc_x = ECGParseCostVolumeGridAligner._windowed_ncc_1d_x
+        ncc_y = ECGParseCostVolumeGridAligner._windowed_ncc_1d_y
 
         # Scale 4 (96x192, 3 px/mm X, 1.2 px/mm Y): 1-box = 15 px X, 15 px Y
         ref_x4 = zsc(ref5_s4.mean(dim=2, keepdim=True).expand_as(ref5_s4))
@@ -3027,7 +3027,7 @@ def _make_resnet18_encoder(in_chans: int = 3, pretrained: bool = True) -> nn.Mod
     return net
 
 
-class WaveParseFullRowTimingNet(nn.Module):
+class ECGParseFullRowTimingNet(nn.Module):
     """Iteration 18B Full-Width 254-mm Multi-Row Differentiable WFDB-Supervised Timing Aligner (~24 MB fp16 MIT).
 
     Operates simultaneously across the ENTIRE 250-mm (10 s + 2 mm margin each side = 254 mm) multi-row
@@ -3262,7 +3262,7 @@ class WaveParseFullRowTimingNet(nn.Module):
         return y0 * (1.0 - w1) + y1 * w1
 
 
-class WaveParseFullPageDecoderNet(nn.Module):
+class ECGParseFullPageDecoderNet(nn.Module):
     """100% Clean-Room MIT Universal Full-Width 254-mm Simultaneous 4-Row Multi-Lead Decoder.
 
     Eliminates 64-mm crop chopping and post-hoc warper overshoot by reading an entire unbroken
@@ -3467,7 +3467,7 @@ ALIGN_V7_SPAN_Y_MM = 80.0
 ALIGN_V7_PAD_X_MM = 0.75
 
 
-class WaveParseDualCostVolAlignerV7(nn.Module):
+class ECGParseDualCostVolAlignerV7(nn.Module):
     """100% MIT Dual-Modality (Grid + Black-K Divider) Windowed-NCC + 2D Axial Transformer Aligner (~3.40M params)."""
 
     def __init__(
@@ -3739,7 +3739,7 @@ class WaveParseDualCostVolAlignerV7(nn.Module):
         }
 
 
-class WaveParseDualCostVolAlignerV7b(nn.Module):
+class ECGParseDualCostVolAlignerV7b(nn.Module):
     """100% MIT Vertically-Coherent Pure-dx Dual-Modality Shift-Equivariant Timing Aligner (~3.71M params / 7.2 MB fp16)."""
 
     def __init__(
@@ -3855,8 +3855,8 @@ class WaveParseDualCostVolAlignerV7b(nn.Module):
         ref1 = x[:, 4:5].float()
         ref_div = x[:, 5:6].float()
 
-        det_g = WaveParseDualCostVolAlignerV7._fixed_grid_channels(rgb)
-        det_k = WaveParseDualCostVolAlignerV7._fixed_black_k_channels(rgb)
+        det_g = ECGParseDualCostVolAlignerV7._fixed_grid_channels(rgb)
+        det_k = ECGParseDualCostVolAlignerV7._fixed_black_k_channels(rgb)
 
         g1 = self.g_s1(torch.cat([rgb, det_g.to(rgb.dtype)], dim=1))
         g2 = self.g_s2(g1)
@@ -3871,10 +3871,10 @@ class WaveParseDualCostVolAlignerV7b(nn.Module):
         ref5_2 = F.avg_pool2d(ref5, 2, 2)
         rdiv_2 = F.avg_pool2d(ref_div, 2, 2)
 
-        zsc = WaveParseDualCostVolAlignerV7._spatial_zscore
-        ncc_x = WaveParseDualCostVolAlignerV7._windowed_ncc_1d_x
-        ncc_y = WaveParseDualCostVolAlignerV7._windowed_ncc_1d_y
-        div_x = WaveParseDualCostVolAlignerV7._aperiodic_div_ncc_x
+        zsc = ECGParseDualCostVolAlignerV7._spatial_zscore
+        ncc_x = ECGParseDualCostVolAlignerV7._windowed_ncc_1d_x
+        ncc_y = ECGParseDualCostVolAlignerV7._windowed_ncc_1d_y
+        div_x = ECGParseDualCostVolAlignerV7._aperiodic_div_ncc_x
 
         ref_x2 = zsc(ref5_2.mean(dim=2, keepdim=True))
         ref_y2 = zsc(ref5_2.mean(dim=3, keepdim=True))
@@ -3988,7 +3988,7 @@ FLOW_V7C_H = ALIGN_V7C_H // 4  # 64  (1.25 mm/cell vertically)
 FLOW_V7C_W = ALIGN_V7C_W // 4  # 256 (0.25 mm/cell horizontally)
 
 
-class WaveParseDualCostVolAlignerV7c(nn.Module):
+class ECGParseDualCostVolAlignerV7c(nn.Module):
     """100% MIT 16 px/mm Dual-Modality Aligner with Structurally Ink-Masked Low-Order Synthetic-Only `dy` (~4.3M params / ~8.6 MB fp16).
 
     Upgrades over V7b:
@@ -4207,7 +4207,7 @@ class WaveParseDualCostVolAlignerV7c(nn.Module):
         ref_div = x[:, 5:6].float()
 
         det_g, det_gy_m, non_ink = self._fixed_ink_masked_grid_channels(rgb)
-        det_k = WaveParseDualCostVolAlignerV7._fixed_black_k_channels(rgb)
+        det_k = ECGParseDualCostVolAlignerV7._fixed_black_k_channels(rgb)
 
         g1 = self.g_s1(torch.cat([rgb, det_g.to(rgb.dtype)], dim=1))
         g2 = self.g_s2(g1)
@@ -4222,10 +4222,10 @@ class WaveParseDualCostVolAlignerV7c(nn.Module):
         ref5_2 = F.avg_pool2d(ref5, 2, 2)
         rdiv_2 = F.avg_pool2d(ref_div, 2, 2)
 
-        zsc = WaveParseDualCostVolAlignerV7._spatial_zscore
-        ncc_x = WaveParseDualCostVolAlignerV7._windowed_ncc_1d_x
-        ncc_y = WaveParseDualCostVolAlignerV7._windowed_ncc_1d_y
-        div_x = WaveParseDualCostVolAlignerV7._aperiodic_div_ncc_x
+        zsc = ECGParseDualCostVolAlignerV7._spatial_zscore
+        ncc_x = ECGParseDualCostVolAlignerV7._windowed_ncc_1d_x
+        ncc_y = ECGParseDualCostVolAlignerV7._windowed_ncc_1d_y
+        div_x = ECGParseDualCostVolAlignerV7._aperiodic_div_ncc_x
 
         ref_x2 = zsc(ref5_2.mean(dim=2, keepdim=True))
         ref_y2 = zsc(ref5_2.mean(dim=3, keepdim=True))
@@ -4370,7 +4370,7 @@ class WaveParseDualCostVolAlignerV7c(nn.Module):
         }
 
 
-def warm_start_v7c_from_v7b(model_v7c: WaveParseDualCostVolAlignerV7c, v7b_state_dict: dict[str, torch.Tensor]) -> dict[str, int]:
+def warm_start_v7c_from_v7b(model_v7c: ECGParseDualCostVolAlignerV7c, v7b_state_dict: dict[str, torch.Tensor]) -> dict[str, int]:
     """Warm-start V7c trunk from a trained V7b state_dict (exact copies + lag-axis linear resampling for resized heads)."""
     dst = model_v7c.state_dict()
     stats = {"exact": 0, "resized": 0, "skipped": 0}
@@ -4407,7 +4407,7 @@ def warm_start_v7c_from_v7b(model_v7c: WaveParseDualCostVolAlignerV7c, v7b_state
 
 
 # =============================================================================
-# Cycle 8: WaveParseGridFormerV3 — Fixed-Zero-Phase Direct End-to-End 2D
+# Cycle 8: ECGParseGridFormerV3 — Fixed-Zero-Phase Direct End-to-End 2D
 # Grid-Locked MIT Lead Decoder (ZERO V7b, ZERO RGB/d0 Warp, ZERO flow_gt, ZERO BN)
 # =============================================================================
 
@@ -4747,7 +4747,7 @@ class GridGuidedShift2D(nn.Module):
         return out_main, warped_extras
 
 
-class WaveParseGridFormerV3(nn.Module):
+class ECGParseGridFormerV3(nn.Module):
     """Cycle 8 Fixed-Zero-Phase Direct End-to-End 2D Grid-Locked MIT Lead Decoder (~40M / ~80 MB fp16).
 
     100% clean-room MIT, ZERO BatchNorm anywhere (100% LayerNorm + GroupNorm), ZERO V7b, ZERO RGB/d0
@@ -5058,7 +5058,7 @@ class WaveParseGridFormerV3(nn.Module):
         *,
         reinit_s4_shift: bool = True,
     ) -> tuple[int, int]:
-        """Warm-start Cycle 14 `WaveParseGridFormerV4` cleanly from frozen Cycle 9 `v35` weights.
+        """Warm-start Cycle 14 `ECGParseGridFormerV4` cleanly from frozen Cycle 9 `v35` weights.
 
         Loads all matching backbone/tokenizer/transformer/decoder/vis/refine weights bit-for-bit,
         keeps Cycle 14's zero-init `fine_s1/fine_s2/fuse_fine_*/quad_s4_proj/aux_hm4_head` fresh,
@@ -5615,7 +5615,7 @@ class PageGridGuidedShift2D(nn.Module):
         return f4_aligned, f2_aligned, dx_mm, dy_mm
 
 
-class WaveParsePageGridFormerV1(nn.Module):
+class ECGParsePageGridFormerV1(nn.Module):
     """Cycle 10 Universal Full-Page 1280x2048 (8.000 px/mm isotropic) Grid-Locked MIT Decoder (~37M / ~74 MB fp16)."""
 
     def __init__(
@@ -5977,7 +5977,7 @@ def build_page_refiner_ref_channels(
     div_x_px: list[float] | tuple[float, ...] = (),
     div_y_bounds: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build exact 6 canonical reference channels for `WaveParsePageGridRefinerV1`:
+    """Build exact 6 canonical reference channels for `ECGParsePageGridRefinerV1`:
     `(ref5_x, ref5_y, ref1_x, ref1_y, has_grid_map, ref_div_x)` all float32 `(H, W)`!
 
     Uses exact pixel-center coordinates `(idx + 0.5) / px_per_mm` matching `make_ref_grid_dual_channels`.
@@ -6098,7 +6098,7 @@ class _ResLnBlock2D(nn.Module):
         return F.silu(h + self.skip(x), inplace=True)
 
 
-class WaveParsePageGridRefinerV1(nn.Module):
+class ECGParsePageGridRefinerV1(nn.Module):
     """Cycle 11: 100% MIT Full-Page 8.000 px/mm Dual-Modality 2D Physical Grid-Field Refiner (~7.7M params / ~15.4 MB fp16).
 
     Zero BatchNorm & zero spatial GroupNorm (100% per-pixel LayerNorm2d + Transformer LayerNorm -> immune to
@@ -6701,7 +6701,7 @@ class WaveParsePageGridRefinerV1(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Cycle 13: WaveParseDualCostVolAlignerV8 (512x1280 = 6.4x20.0 px/mm, 0 BN,
+# Cycle 13: ECGParseDualCostVolAlignerV8 (512x1280 = 6.4x20.0 px/mm, 0 BN,
 # Full-2D Diagonal-Cliff Direct-from-Original 1-mm-Luminance Zero-Deadzone dx)
 # ---------------------------------------------------------------------------
 
@@ -6728,7 +6728,7 @@ def build_aligner_v8_input(
     span_y_mm: float = ALIGN_V8_SPAN_Y_MM,
     pad_x_mm: float = ALIGN_V8_PAD_X_MM,
 ) -> Any:
-    """Build exact flip-equivariant 9-ch `(9, 512, 1280)` input for `WaveParseDualCostVolAlignerV8`:
+    """Build exact flip-equivariant 9-ch `(9, 512, 1280)` input for `ECGParseDualCostVolAlignerV8`:
     `[R, G, B, ref5_x, ref5_y, ref1_x, ref1_y, has_grid, ref_div]`.
 
     Every channel is even-symmetric under horizontal flip (`torch.flip(..., dims=[-1])`),
@@ -6789,7 +6789,7 @@ def build_aligner_v8_input(
     )
 
 
-class WaveParseDualCostVolAlignerV8(nn.Module):
+class ECGParseDualCostVolAlignerV8(nn.Module):
     """100% MIT Zero-BatchNorm Full-2D High-Res Direct-from-Original Aligner (~5.3M params / ~10.6 MB fp16).
 
     Operates directly on untouched original-RGB `512 x 1280` (`6.4 px/mm` Y x `20.0 px/mm` X) crops:
@@ -7069,10 +7069,10 @@ class WaveParseDualCostVolAlignerV8(nn.Module):
         k_s4 = self.k_s24(k_in)  # (B, 28, 128, 320)
         k8 = self.k_s8(k_s4)     # (B, 32, 64, 160)
 
-        zsc = WaveParseDualCostVolAlignerV7._spatial_zscore
-        ncc_x = WaveParsePageGridRefinerV1._ncc_1d_x
-        ncc_y = WaveParsePageGridRefinerV1._ncc_1d_y
-        div_x = WaveParsePageGridRefinerV1._aperiodic_div_ncc_x
+        zsc = ECGParseDualCostVolAlignerV7._spatial_zscore
+        ncc_x = ECGParsePageGridRefinerV1._ncc_1d_x
+        ncc_y = ECGParsePageGridRefinerV1._ncc_1d_y
+        div_x = ECGParsePageGridRefinerV1._aperiodic_div_ncc_x
 
         # Vol B: narrow sub-box 5-mm X NCC at 5.0 px/mm (win = 3.1 mm Y x 2.6 mm X -> never smears bipolar pinches!)
         gx2 = zsc(torch.cat([grid4_s4, self.grid_x2_head(g_s4).float()], dim=1))
@@ -7126,8 +7126,8 @@ class WaveParseDualCostVolAlignerV8(nn.Module):
             quad_y = torch.cat([q1y_sharp, q5y_narrow, q5y_wide, vn_y], dim=1) * has_grid_s8
 
             # Vol A: Ultra-fine FULL 20.0 px/mm 1-mm X Windowed-NCC (0.05 mm/bin = 1.00 sample/bin!)
-            zsc = WaveParseDualCostVolAlignerV7._spatial_zscore
-            ncc_x = WaveParsePageGridRefinerV1._ncc_1d_x
+            zsc = ECGParseDualCostVolAlignerV7._spatial_zscore
+            ncc_x = ECGParsePageGridRefinerV1._ncc_1d_x
             f1_tri = torch.cat([dot_sig, grid4[:, 0:1], grid4[:, 1:2]], dim=1)
             f1_in = F.avg_pool2d(f1_tri, kernel_size=(4, 1), stride=(4, 1))
             r1x_in = F.avg_pool2d(ref1_x, kernel_size=(4, 1), stride=(4, 1))
@@ -7170,8 +7170,8 @@ class WaveParseDualCostVolAlignerV8(nn.Module):
         f16 = self.down_s16(f8)
         _, c16, h16, w16 = f16.shape
         px16_sym = 0.5 * (self.pos_x16 + torch.flip(self.pos_x16, dims=[1]))
-        px16 = WaveParsePageGridRefinerV1._interp_1d_pos(px16_sym, w16).to(f16.dtype)
-        py16 = WaveParsePageGridRefinerV1._interp_1d_pos(self.pos_y16, h16).to(f16.dtype)
+        px16 = ECGParsePageGridRefinerV1._interp_1d_pos(px16_sym, w16).to(f16.dtype)
+        py16 = ECGParsePageGridRefinerV1._interp_1d_pos(self.pos_y16, h16).to(f16.dtype)
         for h_tf, v_tf in ((self.h_tf1, self.v_tf1), (self.h_tf2, self.v_tf2), (self.h_tf3, self.v_tf3)):
             th = h_tf(f16.permute(0, 2, 3, 1).reshape(b * h16, w16, c16) + px16)
             f16 = th.reshape(b, h16, w16, c16).permute(0, 3, 1, 2).contiguous()
@@ -7214,7 +7214,7 @@ class WaveParseDualCostVolAlignerV8(nn.Module):
 
 
 # ======================================================================================
-# Cycle 16: WaveParseGridFormerV6 — 0%-D0 MIT-Safe 800x1600 (20.0 px/mm = 1.000 samp/px)
+# Cycle 16: ECGParseGridFormerV6 — 0%-D0 MIT-Safe 800x1600 (20.0 px/mm = 1.000 samp/px)
 # Dual-Pass Coarse-Legendre+Black-K -> Unwrapped 1-mm Local Grid-Locked Decoder (0 BN)
 # ======================================================================================
 
@@ -7710,7 +7710,7 @@ class DualPassGridShift2D(nn.Module):
         col_feat = self.p1_col_in(torch.cat([m0, m1, m2], dim=1).to(c1.dtype))  # (B, 96, W4)
         col_ds = F.avg_pool1d(col_feat, kernel_size=2, stride=2) if (w4 >= 4 and w4 % 2 == 0) else col_feat
         pos_sym = 0.5 * (self.p1_pos_col + torch.flip(self.p1_pos_col, dims=[1]))
-        pos_c = WaveParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(col_ds.dtype)
+        pos_c = ECGParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(col_ds.dtype)
         col_tf = self.p1_col_tf(col_ds.transpose(1, 2) + pos_c).transpose(1, 2)
         if col_tf.shape[-1] != w4:
             col_tf = F.interpolate(col_tf, size=w4, mode="linear", align_corners=False)
@@ -7801,10 +7801,10 @@ class DualPassGridShift2D(nn.Module):
         return out_s4, warped_extras, flows
 
 
-class WaveParseGridFormerV6(nn.Module):
+class ECGParseGridFormerV6(nn.Module):
     """Cycle 16 Flagship 0%-D0 MIT-Safe Universal Lead Decoder (`800x1600`, `20.0 px/mm = 1.000 samp/px`, 0 BN).
 
-    Resolves all 4 verified Cycle 15 (`WaveParseGridFormerV5`) architectural bugs:
+    Resolves all 4 verified Cycle 15 (`ECGParseGridFormerV5`) architectural bugs:
       1. Pure-RGB `stage4`, `fine_s1`, and `fine_s2` (100% unmodified ImageNet-1K 3-ch stem); unwarped canonical
          `[prior, y_coord, ref_div]` fused strictly AFTER `s4_shift` at `s4`, `s2`, and `s1` (+ `div_col` in 1D refiner)
          so `s4_shift` NEVER drags `ref_div` off the canonical panel boundary (`975_06 aVR +1,064 uV` bug!).
@@ -8129,10 +8129,10 @@ class WaveParseGridFormerV6(nn.Module):
             gc_s16 = F.interpolate(gc_s16, size=(h16, w16), mode="bilinear", align_corners=False)
         f16 = self.fuse_s16(torch.cat([s16, gc_s16], dim=1))
         px16_sym = 0.5 * (self.pos_x16 + torch.flip(self.pos_x16, dims=[1]))
-        px16 = WaveParseGridFormerV3._interp_1d_pos(px16_sym, w16).to(f16.dtype)
+        px16 = ECGParseGridFormerV3._interp_1d_pos(px16_sym, w16).to(f16.dtype)
         t16 = self.horiz_tf16(f16.permute(0, 2, 3, 1).reshape(b * h16, w16, 384) + px16)
         g16 = t16.reshape(b, h16, w16, 384).permute(0, 3, 1, 2).contiguous()
-        py16 = WaveParseGridFormerV3._interp_1d_pos(self.pos_y16, h16).to(g16.dtype)
+        py16 = ECGParseGridFormerV3._interp_1d_pos(self.pos_y16, h16).to(g16.dtype)
         tv16 = self.vert_tf16(g16.permute(0, 3, 2, 1).reshape(b * w16, h16, 384) + py16)
         g16 = tv16.reshape(b, w16, h16, 384).permute(0, 3, 2, 1).contiguous()
 
@@ -8142,10 +8142,10 @@ class WaveParseGridFormerV6(nn.Module):
             gc_s8 = F.interpolate(gc_s8, size=(h8, w8), mode="bilinear", align_corners=False)
         f8 = self.fuse_s8(torch.cat([s8, gc_s8], dim=1))
         px8_sym = 0.5 * (self.pos_x8 + torch.flip(self.pos_x8, dims=[1]))
-        px8 = WaveParseGridFormerV3._interp_1d_pos(px8_sym, w8).to(f8.dtype)
+        px8 = ECGParseGridFormerV3._interp_1d_pos(px8_sym, w8).to(f8.dtype)
         t8 = self.horiz_tf8(f8.permute(0, 2, 3, 1).reshape(b * h8, w8, 192) + px8)
         g8 = t8.reshape(b, h8, w8, 192).permute(0, 3, 1, 2).contiguous()
-        py8 = WaveParseGridFormerV3._interp_1d_pos(self.pos_y8, h8).to(g8.dtype)
+        py8 = ECGParseGridFormerV3._interp_1d_pos(self.pos_y8, h8).to(g8.dtype)
         tv8 = self.vert_tf8(g8.permute(0, 3, 2, 1).reshape(b * w8, h8, 192) + py8)
         g8 = tv8.reshape(b, w8, h8, 192).permute(0, 3, 2, 1).contiguous()
 

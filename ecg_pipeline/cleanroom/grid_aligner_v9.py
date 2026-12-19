@@ -1,4 +1,4 @@
-"""WaveParseGridAlignerV9 — 100% 0%-D0 MIT-Safe, Zero-BatchNorm, Native 20 px/mm Dual-Pass Grid Aligner.
+"""ECGParseGridAlignerV9 — 100% 0%-D0 MIT-Safe, Zero-BatchNorm, Native 20 px/mm Dual-Pass Grid Aligner.
 
 Designed directly from Cycle 16D + Phase 0 causal forensics:
   1. Full 80.0 x 80.0 mm horizontal/vertical span (`512 x 1600`, exact `20.0 px/mm = 1.000 samp/px` X,
@@ -37,7 +37,7 @@ import torch.nn.functional as F
 from ecg_pipeline.cleanroom.models import (
     GridGuidedShift2D,
     InDecoderGridNCCWarp,
-    WaveParseGridFormerV3,
+    ECGParseGridFormerV3,
     _ConvGnSiLU,
     _TransformerBlock1D,
     _fixed_black_k_2ch,
@@ -298,7 +298,7 @@ class _ResGnBlock2D(nn.Module):
         return self.act(x + self.net(x))
 
 
-class WaveParseGridAlignerV9(nn.Module):
+class ECGParseGridAlignerV9(nn.Module):
     """Zero-BatchNorm, zero-leak, native `20.0 px/mm` Dual-Pass Learnable Cost-Volume Grid Aligner (100% MIT)."""
 
     def __init__(
@@ -559,7 +559,7 @@ class WaveParseGridAlignerV9(nn.Module):
         col_hi = self.p2_col_in(leg3.to(dtype))  # (B, 160, ow)
         col_ds = F.avg_pool1d(col_hi, kernel_size=2, stride=2) if (ow >= 4 and ow % 2 == 0) else col_hi
         pos_sym = 0.5 * (self.p2_pos_col + torch.flip(self.p2_pos_col, dims=[1]))
-        pos_c = WaveParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(dtype)
+        pos_c = ECGParseGridFormerV3._interp_1d_pos(pos_sym, col_ds.shape[-1]).to(dtype)
         col_tf = self.p2_col_tf(col_ds.transpose(1, 2) + pos_c).transpose(1, 2)
         if col_tf.shape[-1] != ow:
             col_tf = F.interpolate(col_tf, size=ow, mode="linear", align_corners=False)
@@ -664,8 +664,8 @@ class WaveParseGridAlignerV9(nn.Module):
         f8 = self.p1_down(f4)
         _, c8, h8, w8 = f8.shape
         px8_sym = 0.5 * (self.p1_pos_x8 + torch.flip(self.p1_pos_x8, dims=[1]))
-        px8 = WaveParseGridFormerV3._interp_1d_pos(px8_sym, w8).to(dtype)
-        py8 = WaveParseGridFormerV3._interp_1d_pos(self.p1_pos_y8, h8).to(dtype)
+        px8 = ECGParseGridFormerV3._interp_1d_pos(px8_sym, w8).to(dtype)
+        py8 = ECGParseGridFormerV3._interp_1d_pos(self.p1_pos_y8, h8).to(dtype)
         for htf, vtf in ((self.p1_htf1, self.p1_vtf1), (self.p1_htf2, self.p1_vtf2)):
             th = htf(f8.permute(0, 2, 3, 1).reshape(b * h8, w8, c8) + px8)
             f8 = th.reshape(b, h8, w8, c8).permute(0, 3, 1, 2).contiguous()
@@ -680,7 +680,7 @@ class WaveParseGridAlignerV9(nn.Module):
         leg3_c, p1_yc, p2_yc = _weighted_legendre3(d4, None)
         c1d = self.p1_col_proj(leg3_c.to(dtype))
         pos_c_sym = 0.5 * (self.p1_pos_col + torch.flip(self.p1_pos_col, dims=[1]))
-        pos_c = WaveParseGridFormerV3._interp_1d_pos(pos_c_sym, ow_c).to(dtype)
+        pos_c = ECGParseGridFormerV3._interp_1d_pos(pos_c_sym, ow_c).to(dtype)
         c1d = self.p1_col_tf(c1d.transpose(1, 2) + pos_c).transpose(1, 2).contiguous()
 
         logits_xc = self.p1_head_xc(c1d).float()  # (B, 2*rx_c+1, ow_c)

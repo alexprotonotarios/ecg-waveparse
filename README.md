@@ -1,26 +1,26 @@
-# ECG WaveParse
+# ECGParse
 
 Convert scanned ECGs, photographed paper ECGs, or PDFs into calibrated 12-lead
 signals, a diagnostic overlay on the original image, and a clean ECG-paper
-render. WaveParse runs locally via a CLI or a Python / JavaScript / TypeScript
+render. ECGParse runs locally via a CLI or a Python / JavaScript / TypeScript
 API with no cloud upload during digitization.
 
-- **Pure MIT-licensed neural stack (`v0.7.0`):**
+- **Pure MIT-licensed neural stack (`v0.8.0`):**
   - **Default Fast Solo (`--quality fast`, `~344.7 MB` / `328.7 MiB` fp16):**
-    3-stage clean-room pipeline — `WaveParseGridRectifierV5` (`119.2 MB`,
-    `ConvNeXt-Small` full-page 3D grid rectifier), `WaveParseGridAlignerV10.1`
+    3-stage clean-room pipeline — `ECGParseGridRectifierV5` (`119.2 MB`,
+    `ConvNeXt-Small` full-page 3D grid rectifier), `ECGParseGridAlignerV10.1`
     (`10.6 MB`, dual-pass full-page sub-5-mm pinch-roller & raster-beat
-    aligner), and **`WaveParseGridFormerV7.2 ConvNeXt-Base`** (`214.9 MB`,
+    aligner), and **`ECGParseGridFormerV7.2 ConvNeXt-Base`** (`214.9 MB`,
     full-row lead decoder).
   - **Optional Flagship Ensemble (`--quality flagship`, `+214.5 MB` / `533.3 MiB`
-    total fp16):** Adds **`WaveParseGridFormerV7.2 SwinV2-Base`** (`214.5 MB`)
+    total fp16):** Adds **`ECGParseGridFormerV7.2 SwinV2-Base`** (`214.5 MB`)
     for dual-backbone (`0.60 ConvNeXt-Base + 0.40 SwinV2-Base`) waveform
     decoding and cross-backbone disagreement uncertainty gating.
   - Trained exclusively on open-license `CC0-1.0` / `CC-BY-4.0` data (`347,450`
     open ECG waveforms, calibrated synthetic paper renders, and `CC-BY-4.0`
     real ECG images used solely for self-supervised equivariance; zero
     `CC BY-ND`, `CC BY-SA`, or non-commercial datasets).
-- **Fast local execution with zero accuracy sacrifice (`v0.7.0`):**
+- **Fast local execution with zero accuracy sacrifice (`v0.8.0`):**
   - **Automatic device selection (`--device auto`, default):** Automatically
     uses Apple Silicon MPS on `darwin-arm64` when available and CPU on
     `linux-x64` (explicit `--device cpu` or `--device mps` overrides are still
@@ -54,13 +54,14 @@ API with no cloud upload during digitization.
   `.dat`), structured JSON (`downstream-ecg.json`), source overlay PNG, clean
   ECG-paper render PNG, and provenance metadata.
 
-## Accuracy and evaluation (`v0.7.0`)
+## Accuracy and evaluation (`v0.8.0`)
 
-`v0.7.0` upgrades both lead-decoder checkpoints from `GFv7.1` to
-**`WaveParseGridFormerV7.2`** (drop-in post-`V10.1` residual-shape, flatbed
-quietness, steep QRS-flank sharpness, procedural 2D crumple, and low-resolution
-polish), while reusing the exact frozen `v0.6.0` `WaveParseGridRectifierV5` and
-`WaveParseGridAlignerV10.1` checkpoints (`runtimeId: waveparse-0.7.0-mit`).
+`v0.8.0` renames the package, CLI, Python/JavaScript modules, and runtime assets
+cleanly from `ecg-waveparse` to **`ecgparse`** (`ECGParse`,
+`runtimeId: ecgparse-0.8.0-mit`), shipping the exact bit-for-bit verified pure-MIT
+model stack (`ECGParseGridRectifierV5`, `ECGParseGridAlignerV10.1`, and
+**`ECGParseGridFormerV7.2`** ConvNeXt-Base / optional SwinV2-Base) introduced in
+`v0.7.0`.
 On real hospital ECGs, default `fast` solo improves from `19/40` (`431/480`,
 `13.29 µV`, `93` failed features) to **`20/40` (`437/480`, `12.96 µV`, `80`
 failed features — paired `32W/8L`, `p = 0.0001`; feature failures `8W/0L`,
@@ -73,17 +74,17 @@ and drives every planar and curved non-`3×4` layout under `11 µV` (`10.35–10
 
 Evaluated across the same `40` real hospital ECGs (`20` flatbed scans + `20`
 mobile photographs; `40/40` completed, `0` failures, `5,285` assessed
-morphological features, zero training overlap with WaveParse):
+morphological features, zero training overlap with ECGParse):
 
 | Model | Weight licence & size | Supported layouts | Strict pass (`/40`) | Strict leads (`/480`) | All-12 pass (`/40`) | Feature pass | Median RMSE: all (`scans` / `photos`) | Mean RMSE | Median `r` |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **WaveParse `v0.7.0` (`fast`, default)** | MIT · `~344.7 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `20/40` (`8/20` / `12/20`) | `437/480` (`216` / `221`) | `39/40` (`19/20` / `20/20`) | `98.49%` (`5,205/5,285`) | `12.96 µV` (`14.91` / `10.59`) | `13.33 µV` | `0.9933` |
-| **WaveParse `v0.7.0` (`flagship`, 2-backbone)** | MIT · `~559.2 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `20/40` (`9/20` / `11/20`) | `435/480` (`217` / `218`) | `39/40` (`19/20` / `20/20`) | `98.32%` (`5,196/5,285`) | `13.16 µV` (`15.19` / `10.62`) | `13.38 µV` | `0.9935` |
-| WaveParse `v0.6.0` / `v0.6.1` (`fast`) | MIT · `~344.7 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `19/40` (`8/20` / `11/20`) | `431/480` (`213` / `218`) | `39/40` (`19/20` / `20/20`) | `98.24%` (`5,192/5,285`) | `13.29 µV` (`15.18` / `10.72`) | `13.50 µV` | `0.9932` |
-| WaveParse `v0.5.0` (earlier release) | MIT · `~178.5 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `13/40` (`5/20` / `8/20`) | `394/480` (`190` / `204`) | `39/40` (`19/20` / `20/20`) | `96.59%` (`5,105/5,285`) | `15.36 µV` (`17.59` / `12.92`) | `15.92 µV` | `0.9915` |
+| **ECGParse `v0.8.0` (`fast`, default)** | MIT · `~344.7 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `20/40` (`8/20` / `12/20`) | `437/480` (`216` / `221`) | `39/40` (`19/20` / `20/20`) | `98.49%` (`5,205/5,285`) | `12.96 µV` (`14.91` / `10.59`) | `13.33 µV` | `0.9933` |
+| **ECGParse `v0.8.0` (`flagship`, 2-backbone)** | MIT · `~559.2 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `20/40` (`9/20` / `11/20`) | `435/480` (`217` / `218`) | `39/40` (`19/20` / `20/20`) | `98.32%` (`5,196/5,285`) | `13.16 µV` (`15.19` / `10.62`) | `13.38 µV` | `0.9935` |
+| ECGParse `v0.6.0` / `v0.6.1` (`fast`) | MIT · `~344.7 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `19/40` (`8/20` / `11/20`) | `431/480` (`213` / `218`) | `39/40` (`19/20` / `20/20`) | `98.24%` (`5,192/5,285`) | `13.29 µV` (`15.18` / `10.72`) | `13.50 µV` | `0.9932` |
+| ECGParse `v0.5.0` (earlier release) | MIT · `~178.5 MB` (`CC0` / `CC-BY-4.0`) | Universal (planar & curved) | `13/40` (`5/20` / `8/20`) | `394/480` (`190` / `204`) | `39/40` (`19/20` / `20/20`) | `96.59%` (`5,105/5,285`) | `15.36 µV` (`17.59` / `12.92`) | `15.92 µV` | `0.9915` |
 | *External ref:* `CoaT+VGG19` (`Hengck23+Dang`)¹ | Non-MIT / unverified · `~1.19 GB` | `3×4+1r` only | `21/40` (`9/20` / `12/20`) | `448/480` (`225` / `223`) | `39/40` (`19/20` / `20/20`) | `98.66%` (`5,214/5,285`) | `11.96 µV` (`12.74` / `10.32`) | `12.08 µV` | `0.9944` |
 
-- ¹ **External research ceiling only — not bundled in or used to train WaveParse.**
+- ¹ **External research ceiling only — not bundled in or used to train ECGParse.**
   Combines publicly shared Kaggle PhysioNet ECG digitization competition
   checkpoints (Hengck23 dense-grid front-end + Stage-2 vertical overflow
   fallback paired with Dang et al.'s `CoaT-Lite-Medium + VGG19` decoder) whose
@@ -92,10 +93,10 @@ morphological features, zero training overlap with WaveParse):
   lead-level RMSE, correlation, and coverage thresholds simultaneously. *Strict
   pass* additionally requires every assessed morphological feature across all 12
   leads to pass RMSE, amplitude, polarity, and coverage thresholds
-  simultaneously (`v0.7.0 fast`: `80/5,285` failed features, `0` coverage-only
+  simultaneously (`v0.8.0 fast`: `80/5,285` failed features, `0` coverage-only
   failures; overlapping reason counts: `69` RMSE, `8` missing/wrong polarity,
   `3` amplitude).
-- **Paired trade-off vs `CoaT+VGG19`:** WaveParse `v0.7.0` is `~3.4×` smaller
+- **Paired trade-off vs `CoaT+VGG19`:** ECGParse `v0.8.0` is `~3.4×` smaller
   (`fast`) / `~2.1×` smaller (`flagship`), MIT-licensed on open `CC0` /
   `CC-BY-4.0` data, handles non-`3×4` and curved layouts, ties `CoaT+VGG19` on
   smartphone photos (`12/20` in `fast`) and flatbed scans (`9/20` in
@@ -111,7 +112,7 @@ morphological features, zero training overlap with WaveParse):
 
 ### External multi-capture evaluation (`n = 420` stratified real & degraded ECGs)
 
-Evaluated strictly read-only (`v0.7.0 flagship`, zero training overlap,
+Evaluated strictly read-only (`v0.8.0 flagship`, zero training overlap,
 Linux RapidOCR-only) across a balanced 420-case multi-layout cohort (`70` cases
 per capture family, `63.6%` of the public 660-case multi-capture dataset)
 spanning flatbed scans, iPhone photographs, digital renders, monitor photos,
@@ -133,13 +134,13 @@ paper median RMSE by `−5.41 µV` (`71.75 → 66.34 µV`), overall mean RMSE by
 `−4.28 µV` (`68.77 → 64.49 µV`), and lifted overall pass rate (`< 100 µV` RMSE,
 `PCC > 0.91`, `SNR > 12.5 dB`) by `+4.0 pp` (`61.0% → 65.0%`).
 
-### Synthetic 7-layout evaluation (WaveParse `v0.7.0`)
+### Synthetic 7-layout evaluation (ECGParse `v0.8.0`)
 
 Median waveform agreement across planar and curved 3D synthetic renders covering
 layouts outside the standard `3×4+1r` grid (`CoaT+VGG19` is hardcoded to
 `3×4+1r` and does not run on these layouts; `7/7` layouts detected accurately):
 
-| Layout | Surface | `v0.7.0 fast` median RMSE (`r` / SNR) | `v0.7.0 flagship` median RMSE (`r` / SNR) |
+| Layout | Surface | `v0.8.0 fast` median RMSE (`r` / SNR) | `v0.8.0 flagship` median RMSE (`r` / SNR) |
 | --- | --- | ---: | ---: |
 | `standard 6×2` | Planar | `11.31 µV` (`0.9957` / `20.39 dB`) | `10.97 µV` (`0.9961` / `20.83 dB`) |
 | `standard 6×2` | Curved 3D | `11.49 µV` (`0.9956` / `20.19 dB`) | `10.86 µV` (`0.9962` / `20.75 dB`) |
@@ -169,7 +170,7 @@ supported.
 ## Install and run
 
 Download the wheel or npm archive from the
-[GitHub releases page](https://github.com/alexprotonotarios/ecg-waveparse/releases).
+[GitHub releases page](https://github.com/alexprotonotarios/ecgparse/releases).
 Choose either installation method. Each package includes the shared runner;
 you do not need to install both packages.
 
@@ -181,28 +182,28 @@ Python, in a virtual environment:
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install ./ecg_waveparse-0.7.0-py3-none-any.whl
-python -m ecg_waveparse setup
-python -m ecg_waveparse doctor --workspace-dir ./ecg-results
-python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
+python -m pip install ./ecgparse-0.8.0-py3-none-any.whl
+python -m ecgparse setup
+python -m ecgparse doctor --workspace-dir ./ecg-results
+python -m ecgparse digitize --input ./ECG.png --workspace-dir ./ecg-results
 ```
 
 To also install and run the optional 2-backbone flagship ensemble (`+214.5 MB`,
 `ConvNeXt-Base + SwinV2-Base` with cross-backbone disagreement QA):
 
 ```sh
-python -m ecg_waveparse setup --quality flagship
-python -m ecg_waveparse doctor --quality flagship --workspace-dir ./ecg-results
-python -m ecg_waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results --quality flagship
+python -m ecgparse setup --quality flagship
+python -m ecgparse doctor --quality flagship --workspace-dir ./ecg-results
+python -m ecgparse digitize --input ./ECG.png --workspace-dir ./ecg-results --quality flagship
 ```
 
 JavaScript / TypeScript, from your application directory:
 
 ```sh
-npm install ./ecg-waveparse-0.7.0.tgz
-npx --no-install ecg-waveparse setup --python /path/to/python3.12
-npx --no-install ecg-waveparse doctor --python /path/to/python3.12 --workspace-dir ./ecg-results
-npx --no-install ecg-waveparse digitize --input ./ECG.png --workspace-dir ./ecg-results
+npm install ./ecgparse-0.8.0.tgz
+npx --no-install ecgparse setup --python /path/to/python3.12
+npx --no-install ecgparse doctor --python /path/to/python3.12 --workspace-dir ./ecg-results
+npx --no-install ecgparse digitize --input ./ECG.png --workspace-dir ./ecg-results
 ```
 
 Replace `/path/to/python3.12` with your CPython 3.12.9 executable. The installed
@@ -212,8 +213,8 @@ several minutes. Running `setup --quality flagship` against an existing `fast`
 runtime incrementally downloads only the optional `SwinV2-Base` checkpoint.
 Subsequent `doctor` and digitization calls do not download models.
 
-The runtime defaults to a versioned directory under `~/Library/Caches/ecg-waveparse`
-on macOS or `${XDG_CACHE_HOME:-~/.cache}/ecg-waveparse` on Linux. To store it
+The runtime defaults to a versioned directory under `~/Library/Caches/ecgparse`
+on macOS or `${XDG_CACHE_HOME:-~/.cache}/ecgparse` on Linux. To store it
 elsewhere, pass the same `--runtime-dir /absolute/path` to setup, doctor and
 digitize. A workspace contains private source images and extracted signals;
 choose a directory you control.
@@ -224,13 +225,13 @@ Python (use `with Digitizer(...) as digitizer:` to keep models warm across
 multiple ECGs):
 
 ```python
-from ecg_waveparse import Digitizer
+from ecgparse import Digitizer
 
 with Digitizer(workspace_dir="./ecg-results") as digitizer:
     result = digitizer.digitize("./ECG.png")  # device="auto", quality="fast" (or "flagship")
     print(
         result["status"],
-        result["waveparse"]["device"],
+        result["ecgparse"]["device"],
         result["reliability"]["refuseAutomaticInterpretation"],
         result["reliability"].get("uncertaintyScore01"),
         result["assets"],
@@ -241,14 +242,14 @@ JavaScript / TypeScript (pass `keepWarm: true` and call `await digitizer.close()
 when digitizing multiple ECGs):
 
 ```js
-import { Digitizer } from "ecg-waveparse";
+import { Digitizer } from "ecgparse";
 
 const digitizer = new Digitizer({ workspaceDir: "./ecg-results", keepWarm: true });
 try {
   const result = await digitizer.digitize("./ECG.png", { quality: "fast" }); // or "flagship"
   console.log(
     result.status,
-    result.waveparse.device,
+    result.ecgparse.device,
     result.reliability?.refuseAutomaticInterpretation,
     result.reliability?.uncertaintyScore01,
     result.assets,
@@ -287,7 +288,7 @@ Check `status` and `reliability.refuseAutomaticInterpretation` before using an o
 | `failed` | Extraction was refused or failed; inspect the recorded reason. |
 | `timed_out` | Processing exceeded its time limit; the admitted source is preserved. |
 
-WaveParse does not diagnose ECGs. Compare the source and overlay, lead identity,
+ECGParse does not diagnose ECGs. Compare the source and overlay, lead identity,
 scale, gaps and uncertainty before quantitative use. Use the CSV and source
 evidence for measurements; a plausible paper render alone does not establish
 fidelity. Human acceptance or rejection preserves the extracted samples and
@@ -315,8 +316,8 @@ checkout, with the required Node and Python versions:
 corepack pnpm install --frozen-lockfile
 python3.12 -m venv .build-venv
 . .build-venv/bin/activate
-python -m pip install -r requirements-waveparse-build.txt
-corepack pnpm waveparse:build
+python -m pip install -r requirements-ecgparse-build.txt
+corepack pnpm ecgparse:build
 python -m build --no-isolation packages/python --outdir dist
 ```
 
@@ -325,24 +326,24 @@ For example, install the newly built wheel from the checkout root into the activ
 virtual environment:
 
 ```sh
-python -m pip install ./dist/ecg_waveparse-0.7.0-py3-none-any.whl
+python -m pip install ./dist/ecgparse-0.8.0-py3-none-any.whl
 ```
 
 For a separate JavaScript application, install the archive at
-`/absolute/path/to/checkout/dist/ecg-waveparse-0.7.0.tgz`. Then run the setup,
+`/absolute/path/to/checkout/dist/ecgparse-0.8.0.tgz`. Then run the setup,
 doctor and digitize commands in [Install and run](#install-and-run).
 Building packages does not download the inference models. To verify the built packages, run
-`WAVEPARSE_PYTHON=python corepack pnpm waveparse:verify`.
+`ECGPARSE_PYTHON=python corepack pnpm ecgparse:verify`.
 
 Build and package checks run locally. This repository does not include GitHub
 Actions workflows; run these checks before submitting source changes.
 
 ## Licence
 
-All distributed ECG WaveParse code and its clean-room `v0.7.0` neural model
-weights (`WaveParseGridRectifierV5`, `WaveParseGridAlignerV10.1`,
-`WaveParseGridFormerV7.2 ConvNeXt-Base`, and optional
-`WaveParseGridFormerV7.2 SwinV2-Base`, trained exclusively on `CC0-1.0` /
+All distributed ECGParse code and its clean-room `v0.8.0` neural model
+weights (`ECGParseGridRectifierV5`, `ECGParseGridAlignerV10.1`,
+`ECGParseGridFormerV7.2 ConvNeXt-Base`, and optional
+`ECGParseGridFormerV7.2 SwinV2-Base`, trained exclusively on `CC0-1.0` /
 `CC-BY-4.0` data) are **MIT-licensed** (see [LICENSE](LICENSE)). Runtime
 setup separately installs locked third-party Python dependencies (including
 `RapidOCR` `3.9.2` and its three SHA-256-pinned ONNX OCR models under

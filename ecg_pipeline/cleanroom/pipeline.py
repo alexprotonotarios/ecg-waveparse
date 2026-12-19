@@ -1,10 +1,10 @@
-"""End-to-end 100% Clean-Room MIT WaveParse Inference Pipeline.
+"""End-to-end 100% Clean-Room MIT ECGParse Inference Pipeline.
 
 Zero third-party neural repositories, zero Kaggle weights, zero hardcoded 3x4 geometry.
 Runs on ANY layout (3x4+1r, 3x4+3r, 6x2, Cabrera 6x2, 12x1) and ANY capture (native
 vector PDF, flatbed scan, curved/wrinkled/rotated mobile phone photograph) using only:
-  1. WaveParseGridRectifierNet (`waveparse-grid-rectifier-v1-fp16.pt`, ~48 MB MIT)
-  2. WaveParseLeadDecoderNet   (`waveparse-lead-decoder-v1-fp16.pt`,   ~48 MB MIT)
+  1. ECGParseGridRectifierNet (`ecgparse-grid-rectifier-v1-fp16.pt`, ~48 MB MIT)
+  2. ECGParseLeadDecoderNet   (`ecgparse-lead-decoder-v1-fp16.pt`,   ~48 MB MIT)
   3. Universal layout & scale detector (`ecg_pipeline/universal_layout.py`, MIT)
   4. Corroborated calibration + reference-free clinical physics self-checks (MIT)
 """
@@ -66,25 +66,25 @@ from ecg_pipeline.cleanroom.models import (
     PAGE_GRIDFORMER_SPAN_Y_MM,
     PAGE_GRIDFORMER_W,
     PAGE_REFINER_PX_PER_MM,
-    WaveParseCostVolumeGridAligner,
-    WaveParseCostVolumeGridAlignerV3,
-    WaveParseCropPhaseAlignNet,
-    WaveParseDualCostVolAlignerV7,
-    WaveParseDualCostVolAlignerV7b,
-    WaveParseDualCostVolAlignerV7c,
-    WaveParseDualCostVolAlignerV8,
-    WaveParseFullRowTimingNet,
-    WaveParseGridFormerV3,
-    WaveParseGridFormerV6,
-    WaveParseGridRectifierNet,
-    WaveParseGridRectifierV4,
-    WaveParseLeadDecoderConvNeXt,
-    WaveParseLeadDecoderNet,
-    WaveParseLeadDecoderV2,
-    WaveParseLeadDecoderV3,
-    WaveParseLeadDecoderV4,
-    WaveParsePageGridFormerV1,
-    WaveParsePageGridRefinerV1,
+    ECGParseCostVolumeGridAligner,
+    ECGParseCostVolumeGridAlignerV3,
+    ECGParseCropPhaseAlignNet,
+    ECGParseDualCostVolAlignerV7,
+    ECGParseDualCostVolAlignerV7b,
+    ECGParseDualCostVolAlignerV7c,
+    ECGParseDualCostVolAlignerV8,
+    ECGParseFullRowTimingNet,
+    ECGParseGridFormerV3,
+    ECGParseGridFormerV6,
+    ECGParseGridRectifierNet,
+    ECGParseGridRectifierV4,
+    ECGParseLeadDecoderConvNeXt,
+    ECGParseLeadDecoderNet,
+    ECGParseLeadDecoderV2,
+    ECGParseLeadDecoderV3,
+    ECGParseLeadDecoderV4,
+    ECGParsePageGridFormerV1,
+    ECGParsePageGridRefinerV1,
     build_aligner_v8_input,
     build_page_refiner_ref_channels,
 )
@@ -95,7 +95,7 @@ from ecg_pipeline.cleanroom.grid_aligner_v9 import (
     ALIGN_V9_W,
     FLOW_V9_H,
     FLOW_V9_W,
-    WaveParseGridAlignerV9,
+    ECGParseGridAlignerV9,
     build_aligner_v9_input,
 )
 from ecg_pipeline.cleanroom.grid_aligner_v10 import (
@@ -105,7 +105,7 @@ from ecg_pipeline.cleanroom.grid_aligner_v10 import (
     ALIGN_V10_W,
     FLOW_V10_H,
     FLOW_V10_W,
-    WaveParseGridAlignerV10,
+    ECGParseGridAlignerV10,
     build_aligner_v10_input,
 )
 from ecg_pipeline.cleanroom.synth_data import (
@@ -145,24 +145,36 @@ from ecg_pipeline.universal_layout import (
     detect_universal_layout_with_orientation,
 )
 
-DEFAULT_CLEANROOM_WEIGHTS_DIR = Path("/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1")
+DEFAULT_CLEANROOM_WEIGHTS_DIR = Path("/Volumes/SeagatePort/alex/ECGParse-CleanRoom-v1")
 
 PUBLIC_MIT_V07_RECTIFIER_CANDIDATES: tuple[str, ...] = (
+    "v3/grid-rectifier-v5-zerod0/ecgparse-grid-rectifier-v5-fp16.pt",
+    "v3/grid-rectifier-v5-zerod0/ecgparse-grid-rectifier-v5-best-fp16.pt",
+    "ecgparse-grid-rectifier-v5-fp16.pt",
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-fp16.pt",
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-best-fp16.pt",
     "waveparse-grid-rectifier-v5-fp16.pt",
 )
 PUBLIC_MIT_V07_ALIGNER_CANDIDATES: tuple[str, ...] = (
+    "v3/grid-aligner-v101-adfcliff-zerod0/ecgparse-grid-aligner-v101-fp16.pt",
+    "v3/grid-aligner-v101-adfcliff-zerod0/ecgparse-grid-aligner-v10-best-fp16.pt",
+    "ecgparse-grid-aligner-v101-fp16.pt",
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v101-fp16.pt",
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v10-best-fp16.pt",
     "waveparse-grid-aligner-v101-fp16.pt",
 )
 PUBLIC_MIT_V07_DECODER_CANDIDATES: tuple[str, ...] = (
+    "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/ecgparse-gridformer-v72-convnext-base-fp16.pt",
+    "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/ecgparse-gridformer-v7-convnext-base-best-fp16.pt",
+    "ecgparse-gridformer-v72-convnext-base-fp16.pt",
     "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v72-convnext-base-fp16.pt",
     "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
     "waveparse-gridformer-v72-convnext-base-fp16.pt",
 )
 PUBLIC_MIT_V07_SECONDARY_DECODER_CANDIDATES: tuple[str, ...] = (
+    "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/ecgparse-gridformer-v72-swinv2-base-fp16.pt",
+    "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/ecgparse-gridformer-v7-swin-v2-b-best-fp16.pt",
+    "ecgparse-gridformer-v72-swinv2-base-fp16.pt",
     "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v72-swinv2-base-fp16.pt",
     "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-best-fp16.pt",
     "waveparse-gridformer-v72-swinv2-base-fp16.pt",
@@ -179,14 +191,24 @@ PUBLIC_MIT_V06_BILAT_DX_MM = PUBLIC_MIT_V07_BILAT_DX_MM
 PUBLIC_MIT_V06_BILAT_RANGE_MM = PUBLIC_MIT_V07_BILAT_RANGE_MM
 
 
+def _normalize_ckpt_arch(raw_arch: Any) -> str:
+    """Normalize both ECGParse and frozen legacy WaveParse checkpoint `arch` keys."""
+    arch = str(raw_arch or "")
+    if arch.startswith("WaveParse"):
+        return "ECGParse" + arch[len("WaveParse"):]
+    if arch.startswith("waveparse_"):
+        return "ecgparse_" + arch[len("waveparse_"):]
+    return arch
+
+
 def _load_cleanroom_checkpoint(weight_path: Path) -> Any:
     """Load a clean-room .pt checkpoint, verifying SHA-256 on the exact read bytes when configured."""
-    verify_raw = os.environ.get("WAVEPARSE_VERIFY_WEIGHTS_JSON", "").strip()
+    verify_raw = os.environ.get("ECGPARSE_VERIFY_WEIGHTS_JSON", "").strip()
     if not verify_raw:
         return torch.load(str(weight_path), map_location="cpu", weights_only=False)
     expected_map = json.loads(verify_raw)
     if not isinstance(expected_map, dict):
-        raise RuntimeError("WAVEPARSE_VERIFY_WEIGHTS_JSON must be a JSON object mapping weight paths to SHA-256 digests.")
+        raise RuntimeError("ECGPARSE_VERIFY_WEIGHTS_JSON must be a JSON object mapping weight paths to SHA-256 digests.")
     resolved = str(weight_path.resolve())
     expected = expected_map.get(resolved)
     if not isinstance(expected, str) or not expected:
@@ -201,7 +223,7 @@ def _load_cleanroom_checkpoint(weight_path: Path) -> Any:
 
 
 def resolve_public_mit_weights(quality: str = "fast") -> dict[str, Path | None]:
-    """Resolve the v0.7.0 pure-MIT (0%-D0) hybrid model stack ('fast' solo or 'flagship' 2-backbone)."""
+    """Resolve the v0.8.0 pure-MIT (0%-D0) hybrid model stack ('fast' solo or 'flagship' 2-backbone)."""
     if quality not in ("fast", "flagship"):
         raise ValueError(f"Unsupported quality preset {quality!r}; expected 'fast' or 'flagship'.")
     rect = resolve_cleanroom_weight(PUBLIC_MIT_V07_RECTIFIER_CANDIDATES)
@@ -213,8 +235,8 @@ def resolve_public_mit_weights(quality: str = "fast") -> dict[str, Path | None]:
     missing = [p for p in (rect, align, dec, *((sec,) if sec is not None else ())) if not p.is_file()]
     if missing:
         raise FileNotFoundError(
-            f"WaveParse v0.7.0 pure-MIT ({quality}) weights missing: {', '.join(str(p) for p in missing)}. "
-            f"Run `ecg-waveparse setup{' --quality flagship' if quality == 'flagship' else ''}`."
+            f"ECGParse v0.8.0 pure-MIT ({quality}) weights missing: {', '.join(str(p) for p in missing)}. "
+            f"Run `ecgparse setup{' --quality flagship' if quality == 'flagship' else ''}`."
         )
     return {
         "rectifier": rect,
@@ -227,10 +249,10 @@ def resolve_public_mit_weights(quality: str = "fast") -> dict[str, Path | None]:
 def resolve_cleanroom_weight(subpath_candidates: tuple[str, ...]) -> Path:
     """Locate a clean-room MIT checkpoint across env, runtime, workspace, and external volume paths.
 
-    When `WAVEPARSE_CLEANROOM_WEIGHTS_DIR` is explicitly set, search only that directory
+    When `ECGPARSE_CLEANROOM_WEIGHTS_DIR` is explicitly set, search only that directory
     (do not silently fall through to workspace or external volume roots if missing).
     """
-    env_dir = os.environ.get("WAVEPARSE_CLEANROOM_WEIGHTS_DIR", "").strip()
+    env_dir = os.environ.get("ECGPARSE_CLEANROOM_WEIGHTS_DIR", "").strip()
     if env_dir:
         env_root = Path(env_dir)
         for rel in subpath_candidates:
@@ -245,7 +267,7 @@ def resolve_cleanroom_weight(subpath_candidates: tuple[str, ...]) -> Path:
         roots.append(Path(oed_dir) / "cleanroom")
         roots.append(Path(oed_dir) / "weights")
     repo_root = Path(__file__).resolve().parents[2]
-    roots.append(repo_root / ".external" / "waveparse-cleanroom-v1")
+    roots.append(repo_root / ".external" / "ecgparse-cleanroom-v1")
     roots.append(DEFAULT_CLEANROOM_WEIGHTS_DIR)
 
     for rel in subpath_candidates:
@@ -415,29 +437,29 @@ class CleanRoomGridRectifier:
         self.device = _select_device(device)
         self.weight_path = Path(weight_path) if weight_path is not None else resolve_cleanroom_weight(
             (
-                "v3/grid-rectifier-v4/waveparse-grid-rectifier-v4-fp16.pt",
-                "grid-rectifier/waveparse-grid-rectifier-v4-fp16.pt",
-                "waveparse-grid-rectifier-v4-fp16.pt",
-                "grid-rectifier/waveparse-grid-rectifier-v3-fp16.pt",
-                "waveparse-grid-rectifier-v3-fp16.pt",
-                "grid-rectifier/waveparse-grid-rectifier-v2-fp16.pt",
-                "waveparse-grid-rectifier-v2-fp16.pt",
+                "v3/grid-rectifier-v4/ecgparse-grid-rectifier-v4-fp16.pt",
+                "grid-rectifier/ecgparse-grid-rectifier-v4-fp16.pt",
+                "ecgparse-grid-rectifier-v4-fp16.pt",
+                "grid-rectifier/ecgparse-grid-rectifier-v3-fp16.pt",
+                "ecgparse-grid-rectifier-v3-fp16.pt",
+                "grid-rectifier/ecgparse-grid-rectifier-v2-fp16.pt",
+                "ecgparse-grid-rectifier-v2-fp16.pt",
             )
         )
         if not self.weight_path.exists():
             raise FileNotFoundError(f"Clean-room grid rectifier weights missing: {self.weight_path}")
         ckpt = _load_cleanroom_checkpoint(self.weight_path)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
-        arch = ckpt.get("arch", "") if isinstance(ckpt, dict) else ""
-        self.is_v5 = (arch == "WaveParseGridRectifierV5") or ("aspp32.branches.0.block.0.weight" in sd)
-        self.is_v4 = self.is_v5 or (arch == "WaveParseGridRectifierV4") or ("up0.conv1.block.0.weight" in sd)
+        arch = _normalize_ckpt_arch(ckpt.get("arch", "")) if isinstance(ckpt, dict) else ""
+        self.is_v5 = (arch == "ECGParseGridRectifierV5") or ("aspp32.branches.0.block.0.weight" in sd)
+        self.is_v4 = self.is_v5 or (arch == "ECGParseGridRectifierV4") or ("up0.conv1.block.0.weight" in sd)
         if self.is_v5:
-            from ecg_pipeline.cleanroom.grid_rectifier_v5 import WaveParseGridRectifierV5
+            from ecg_pipeline.cleanroom.grid_rectifier_v5 import ECGParseGridRectifierV5
 
             cfg = dict(ckpt.get("config", {})) if isinstance(ckpt, dict) else {}
             fc = cfg.pop("fine_ch", (24, 48))
             bb = str(cfg.pop("backbone", "convnext_small"))
-            self.model = WaveParseGridRectifierV5(
+            self.model = ECGParseGridRectifierV5(
                 bb,
                 pretrained=False,
                 ctx_dim=int(cfg.get("ctx_dim", 384)),
@@ -448,13 +470,13 @@ class CleanRoomGridRectifier:
             self.img_w = int(infer_hw_v4[1]) if infer_hw_v4 is not None else 1440
             self.img_size = max(self.img_h, self.img_w)
         elif self.is_v4:
-            self.model: torch.nn.Module = WaveParseGridRectifierV4(pretrained=False)
+            self.model: torch.nn.Module = ECGParseGridRectifierV4(pretrained=False)
             # Default 1152x1440 inference (~0.23 s on MPS, 25+ px per 5-mm box!) beats Hengck Stage-1!
             self.img_h = int(infer_hw_v4[0]) if infer_hw_v4 is not None else 1152
             self.img_w = int(infer_hw_v4[1]) if infer_hw_v4 is not None else 1440
             self.img_size = max(self.img_h, self.img_w)
         else:
-            self.model = WaveParseGridRectifierNet(pretrained=False)
+            self.model = ECGParseGridRectifierNet(pretrained=False)
             self.img_size = int(ckpt.get("imgSize", 768 if "v2" in self.weight_path.name else RECT_IMG_SIZE)) if isinstance(ckpt, dict) else RECT_IMG_SIZE
             self.img_h = self.img_size
             self.img_w = self.img_size
@@ -467,7 +489,7 @@ class CleanRoomGridRectifier:
         rgb: np.ndarray,
         target_hw: tuple[int, int] | None = None,
     ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float, float]:
-        """Run stride-1 WaveParseGridRectifierV4 on aspect-preserving letterboxed RGB."""
+        """Run stride-1 ECGParseGridRectifierV4 on aspect-preserving letterboxed RGB."""
         H, W = target_hw if target_hw is not None else (self.img_h, self.img_w)
         h, w = rgb.shape[:2]
         lb_scale = min(float(W) / float(w), float(H) / float(h))
@@ -1303,7 +1325,7 @@ def _lag_aligned_einthoven(
     return {"rmseUv": round(best[0], 2), "corr": round(best[1], 4), "shiftSamples": int(best[2])}
 
 
-DEFAULT_CLEANROOM_DECODER_RELPATH = "v3/lead-decoder-v2e-stage2-v7b/waveparse-v2e-stage2-v7b-step2400-fp16.pt"
+DEFAULT_CLEANROOM_DECODER_RELPATH = "v3/lead-decoder-v2e-stage2-v7b/ecgparse-v2e-stage2-v7b-step2400-fp16.pt"
 DEFAULT_CLEANROOM_DECODER_CANDIDATES: tuple[str, ...] = (
     DEFAULT_CLEANROOM_DECODER_RELPATH,
 )
@@ -1313,9 +1335,9 @@ class CleanRoomLeadDecoder:
     """Universal 100% MIT single-lead column-heatmap & visibility decoder (requires Stage-2 V2e by default; no fallback).
 
     Default Stage-2 V2e weights (outside git):
-      - Local Seagate path: `/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1/v3/lead-decoder-v2e-stage2-v7b/waveparse-v2e-stage2-v7b-step2400-fp16.pt`
+      - Local Seagate path: `/Volumes/SeagatePort/alex/ECGParse-CleanRoom-v1/v3/lead-decoder-v2e-stage2-v7b/ecgparse-v2e-stage2-v7b-step2400-fp16.pt`
       - SHA-256: `445ca4abbda9791957e8c96d22f8adb097bac19272f2c5d976fa5997408b4b4b`
-      - Override directory via `WAVEPARSE_CLEANROOM_WEIGHTS_DIR`, or opt into an explicit/legacy checkpoint via `--decoder-weights <path>`.
+      - Override directory via `ECGPARSE_CLEANROOM_WEIGHTS_DIR`, or opt into an explicit/legacy checkpoint via `--decoder-weights <path>`.
     """
 
     def __init__(
@@ -1342,26 +1364,26 @@ class CleanRoomLeadDecoder:
         if not self.weight_path.exists():
             raise FileNotFoundError(
                 f"Clean-room Stage-2 lead decoder weights missing at expected path: {self.weight_path}. "
-                f"Expected `{DEFAULT_CLEANROOM_DECODER_RELPATH}` under `WAVEPARSE_CLEANROOM_WEIGHTS_DIR` "
+                f"Expected `{DEFAULT_CLEANROOM_DECODER_RELPATH}` under `ECGPARSE_CLEANROOM_WEIGHTS_DIR` "
                 f"(or `{DEFAULT_CLEANROOM_WEIGHTS_DIR}`), or pass an explicit path via `--decoder-weights` "
                 f"(or `decoder_weights=...`)."
             )
         ckpt = _load_cleanroom_checkpoint(self.weight_path)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
-        arch = ckpt.get("arch", "") if isinstance(ckpt, dict) else ""
-        self.is_gridformer_v7 = arch == "WaveParseGridFormerV7"
-        self.is_gridformer_v6 = self.is_gridformer_v7 or (arch == "WaveParseGridFormerV6") or ("s4_shift.p1_col_out.3.weight" in sd)
-        self.is_page_gridformer_v1 = (not self.is_gridformer_v6) and ((arch == "WaveParsePageGridFormerV1") or ("aux_hm4_head.1.weight" in sd))
-        self.is_gridformer_v3 = self.is_gridformer_v6 or ((not self.is_page_gridformer_v1) and ((arch == "WaveParseGridFormerV3") or ("grid_tokenizer.fuse.0.block.0.weight" in sd)))
-        self.is_convnext = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and ((arch == "WaveParseLeadDecoderConvNeXt") or (("stage32.0.0.weight" in sd) and ("stn.flow_head.weight" not in sd) and ("align_s2.pred_x.0.weight" not in sd)))
-        self.is_v4 = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and (not self.is_convnext) and ((arch == "WaveParseLeadDecoderV4") or ("align_s2.pred_x.0.weight" in sd))
-        self.is_v3 = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and (not self.is_convnext) and (not self.is_v4) and ((arch == "WaveParseLeadDecoderV3") or ("stn.flow_head.weight" in sd))
-        self.is_v2 = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and (not self.is_convnext) and (not self.is_v3) and (not self.is_v4) and ((arch == "WaveParseLeadDecoderV2") or ("global_tf32.0.norm1.weight" in sd))
+        arch = _normalize_ckpt_arch(ckpt.get("arch", "")) if isinstance(ckpt, dict) else ""
+        self.is_gridformer_v7 = arch == "ECGParseGridFormerV7"
+        self.is_gridformer_v6 = self.is_gridformer_v7 or (arch == "ECGParseGridFormerV6") or ("s4_shift.p1_col_out.3.weight" in sd)
+        self.is_page_gridformer_v1 = (not self.is_gridformer_v6) and ((arch == "ECGParsePageGridFormerV1") or ("aux_hm4_head.1.weight" in sd))
+        self.is_gridformer_v3 = self.is_gridformer_v6 or ((not self.is_page_gridformer_v1) and ((arch == "ECGParseGridFormerV3") or ("grid_tokenizer.fuse.0.block.0.weight" in sd)))
+        self.is_convnext = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and ((arch == "ECGParseLeadDecoderConvNeXt") or (("stage32.0.0.weight" in sd) and ("stn.flow_head.weight" not in sd) and ("align_s2.pred_x.0.weight" not in sd)))
+        self.is_v4 = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and (not self.is_convnext) and ((arch == "ECGParseLeadDecoderV4") or ("align_s2.pred_x.0.weight" in sd))
+        self.is_v3 = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and (not self.is_convnext) and (not self.is_v4) and ((arch == "ECGParseLeadDecoderV3") or ("stn.flow_head.weight" in sd))
+        self.is_v2 = (not self.is_page_gridformer_v1) and (not self.is_gridformer_v3) and (not self.is_convnext) and (not self.is_v3) and (not self.is_v4) and ((arch == "ECGParseLeadDecoderV2") or ("global_tf32.0.norm1.weight" in sd))
         self.has_refine_1d = bool((self.is_v2 or self.is_v3 or self.is_convnext or self.is_gridformer_v3 or self.is_page_gridformer_v1) and ("refine_1d_out.weight" in sd))
         self.is_grid_ref_v8 = False
         self.use_v7b_prealign = False
         if self.is_gridformer_v7:
-            from ecg_pipeline.cleanroom.gridformer_v7 import WaveParseGridFormerV7
+            from ecg_pipeline.cleanroom.gridformer_v7 import ECGParseGridFormerV7
 
             cfg_v7 = dict(ckpt.get("config", {})) if isinstance(ckpt, dict) else {}
             self.in_chans = int(cfg_v7.get("in_chans", 8))
@@ -1377,7 +1399,7 @@ class CleanRoomLeadDecoder:
             self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
             fc_v7 = cfg_v7.get("fine_ch", (24, 32))
             self.has_refine_1d = bool(cfg_v7.get("use_refine_1d", self.has_refine_1d))
-            self.model = WaveParseGridFormerV7(
+            self.model = ECGParseGridFormerV7(
                 pretrained=False,
                 in_chans=self.in_chans,
                 backbone=str(cfg_v7.get("backbone", "convnext_base")),
@@ -1421,7 +1443,7 @@ class CleanRoomLeadDecoder:
                 v6_fine_ch = (int(sd["fine_s1.0.block.0.weight"].shape[0]), int(sd["fine_s2.0.block.0.weight"].shape[0]))
             else:
                 v6_fine_ch = (24, 32)
-            self.model = WaveParseGridFormerV6(
+            self.model = ECGParseGridFormerV6(
                 pretrained=False,
                 use_refine_1d=self.has_refine_1d,
                 in_chans=self.in_chans,
@@ -1456,7 +1478,7 @@ class CleanRoomLeadDecoder:
             self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
             pg_max_dx = float(ckpt.get("maxDxMm", 2.20)) if isinstance(ckpt, dict) else 2.20
             pg_max_dy = float(ckpt.get("maxDyMm", 1.60)) if isinstance(ckpt, dict) else 1.60
-            self.model = WaveParsePageGridFormerV1(
+            self.model = ECGParsePageGridFormerV1(
                 pretrained=False,
                 in_chans=self.in_chans,
                 num_rows=4,
@@ -1495,7 +1517,7 @@ class CleanRoomLeadDecoder:
                 gf_fine_ch = (int(sd["fine_s1.0.block.0.weight"].shape[0]), int(sd["fine_s2.0.block.0.weight"].shape[0]))
             else:
                 gf_fine_ch = (16, 24)
-            self.model = WaveParseGridFormerV3(
+            self.model = ECGParseGridFormerV3(
                 pretrained=False,
                 use_refine_1d=self.has_refine_1d,
                 in_chans=self.in_chans,
@@ -1532,7 +1554,7 @@ class CleanRoomLeadDecoder:
             self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
             max_flow_x_mm = float(ckpt.get("maxFlowXMm", 0.45)) if isinstance(ckpt, dict) else 0.45
             max_flow_y_mm = float(ckpt.get("maxFlowYMm", 0.30)) if isinstance(ckpt, dict) else 0.30
-            self.model = WaveParseLeadDecoderConvNeXt(
+            self.model = ECGParseLeadDecoderConvNeXt(
                 pretrained=False,
                 use_refine_1d=self.has_refine_1d,
                 in_chans=self.in_chans,
@@ -1555,7 +1577,7 @@ class CleanRoomLeadDecoder:
             self.span_x_mm = float(ckpt.get("spanXmm", LEAD_V3_SPAN_X_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_X_MM
             self.span_y_mm = float(ckpt.get("spanYmm", LEAD_V3_SPAN_Y_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_Y_MM
             self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
-            self.model = WaveParseLeadDecoderV4(pretrained=False, span_x_mm=self.span_x_mm, span_y_mm=self.span_y_mm)
+            self.model = ECGParseLeadDecoderV4(pretrained=False, span_x_mm=self.span_x_mm, span_y_mm=self.span_y_mm)
             self.use_flip_tta = True if use_flip_tta is None else bool(use_flip_tta)
         elif self.is_v3:
             self.in_chans = 6
@@ -1567,7 +1589,7 @@ class CleanRoomLeadDecoder:
             self.span_x_mm = float(ckpt.get("spanXmm", LEAD_V3_SPAN_X_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_X_MM
             self.span_y_mm = float(ckpt.get("spanYmm", LEAD_V3_SPAN_Y_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_Y_MM
             self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
-            self.model: torch.nn.Module = WaveParseLeadDecoderV3(pretrained=False, span_x_mm=self.span_x_mm, span_y_mm=self.span_y_mm)
+            self.model: torch.nn.Module = ECGParseLeadDecoderV3(pretrained=False, span_x_mm=self.span_x_mm, span_y_mm=self.span_y_mm)
             self.use_flip_tta = True if use_flip_tta is None else bool(use_flip_tta)
         elif self.is_v2:
             backbone_chans = int(sd["stem.0.weight"].shape[1]) if "stem.0.weight" in sd else int(ckpt.get("backboneInChans", ckpt.get("inChans", 5)) if isinstance(ckpt, dict) else 5)
@@ -1582,7 +1604,7 @@ class CleanRoomLeadDecoder:
             self.is_grid_locked = bool(self.in_chans == 6)
             self.is_grid_ref_v8 = bool(self.in_chans == 8 and (has_grid_align or has_direct_grid))
             has_nb_aux = any(k.startswith("neighbor_head.") for k in sd.keys())
-            self.model = WaveParseLeadDecoderV2(
+            self.model = ECGParseLeadDecoderV2(
                 pretrained=False,
                 use_refine_1d=self.has_refine_1d,
                 in_chans=self.in_chans,
@@ -1601,7 +1623,7 @@ class CleanRoomLeadDecoder:
             self.px_per_mm_y = float(self.crop_h) / self.span_y_mm
             self.use_flip_tta = True if use_flip_tta is None else bool(use_flip_tta)
         else:
-            self.model = WaveParseLeadDecoderNet(pretrained=False)
+            self.model = ECGParseLeadDecoderNet(pretrained=False)
             self.crop_h = LEAD_CROP_H
             self.crop_w = LEAD_CROP_W
             self.active_w = LEAD_ACTIVE_W
@@ -1631,7 +1653,7 @@ class CleanRoomLeadDecoder:
         gain_mm_mv: float = 10.0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Decode one 1280x2048 4-row full-page band -> `(sigs_4x5000_uv, confs_4x5000, ys_4x5000_px)`."""
-        assert self.is_page_gridformer_v1, "decode_page_band requires WaveParsePageGridFormerV1"
+        assert self.is_page_gridformer_v1, "decode_page_band requires ECGParsePageGridFormerV1"
         H, W = self.crop_h, self.crop_w
         if canvas_rgb.shape[:2] != (H, W):
             canvas_rgb = cv2.resize(canvas_rgb, (W, H), interpolation=cv2.INTER_LANCZOS4)
@@ -2235,7 +2257,7 @@ def _build_aligner_v7_input(
     )
 
 
-DEFAULT_CLEANROOM_ALIGNER_RELPATH = "v3/self-align-v7b-puredx/waveparse-self-align-v7b-bestd0-fp16.pt"
+DEFAULT_CLEANROOM_ALIGNER_RELPATH = "v3/self-align-v7b-puredx/ecgparse-self-align-v7b-bestd0-fp16.pt"
 DEFAULT_CLEANROOM_ALIGNER_CANDIDATES: tuple[str, ...] = (
     DEFAULT_CLEANROOM_ALIGNER_RELPATH,
 )
@@ -2245,9 +2267,9 @@ class CleanRoomCropPhaseAligner:
     """100% MIT in-crop timing/grid aligner (requires V7b pure-dx 7.2 MB fp16 by default; no fallback).
 
     Default V7b pure-dx weights (outside git):
-      - Local Seagate path: `/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1/v3/self-align-v7b-puredx/waveparse-self-align-v7b-bestd0-fp16.pt`
+      - Local Seagate path: `/Volumes/SeagatePort/alex/ECGParse-CleanRoom-v1/v3/self-align-v7b-puredx/ecgparse-self-align-v7b-bestd0-fp16.pt`
       - SHA-256: `b1db861147d5831b1f40136f81acb0819c21474cb03140084f905b04071ca80b`
-      - Override directory via `WAVEPARSE_CLEANROOM_WEIGHTS_DIR`, or opt into an explicit/legacy checkpoint via `--crop-aligner-weights <path>`.
+      - Override directory via `ECGPARSE_CLEANROOM_WEIGHTS_DIR`, or opt into an explicit/legacy checkpoint via `--crop-aligner-weights <path>`.
     """
 
     def __init__(
@@ -2267,27 +2289,27 @@ class CleanRoomCropPhaseAligner:
         if not self.weight_path.exists():
             raise FileNotFoundError(
                 f"Clean-room V7b crop aligner weights missing at expected path: {self.weight_path}. "
-                f"Expected `{DEFAULT_CLEANROOM_ALIGNER_RELPATH}` under `WAVEPARSE_CLEANROOM_WEIGHTS_DIR` "
+                f"Expected `{DEFAULT_CLEANROOM_ALIGNER_RELPATH}` under `ECGPARSE_CLEANROOM_WEIGHTS_DIR` "
                 f"(or `{DEFAULT_CLEANROOM_WEIGHTS_DIR}`), or pass an explicit path via `--crop-aligner-weights` "
                 f"(or `crop_aligner_weights=...`)."
             )
         ckpt = _load_cleanroom_checkpoint(self.weight_path)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else (ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt)
-        arch = str(ckpt.get("arch", "")) if isinstance(ckpt, dict) else ""
-        self.is_grid_aligner_v10 = (arch in ("waveparse_grid_aligner_v10", "WaveParseGridAlignerV10")) or ("p2_vtf_gate" in sd)
-        self.is_grid_aligner_v9 = (not self.is_grid_aligner_v10) and ((arch == "WaveParseGridAlignerV9") or ("p2_head_xf.weight" in sd))
-        self.is_dual_costvol_v8 = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and ((arch == "WaveParseDualCostVolAlignerV8") or ("proj_quad_x.block.0.weight" in sd))
-        self.is_dual_costvol_v7c = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and (not self.is_dual_costvol_v8) and ((arch == "WaveParseDualCostVolAlignerV7c") or ("dy_col_proj.0.weight" in sd))
-        self.is_dual_costvol_v7b = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and (not self.is_dual_costvol_v8) and (not self.is_dual_costvol_v7c) and ((arch == "WaveParseDualCostVolAlignerV7b") or ("col_proj.0.weight" in sd))
-        self.is_dual_costvol_v7 = self.is_grid_aligner_v10 or self.is_grid_aligner_v9 or self.is_dual_costvol_v8 or self.is_dual_costvol_v7c or self.is_dual_costvol_v7b or (arch == "WaveParseDualCostVolAlignerV7") or ("proj_div.block.0.weight" in sd)
-        self.is_costvol_v3 = (not self.is_dual_costvol_v7) and ((arch == "WaveParseCostVolumeGridAlignerV3") or ("proj_ncc_v1.block.0.weight" in sd))
-        self.is_costvol = (not self.is_dual_costvol_v7) and (self.is_costvol_v3 or (arch == "WaveParseCostVolumeGridAligner") or ("proj_ncc_x2.block.0.weight" in sd))
+        arch = _normalize_ckpt_arch(ckpt.get("arch", "")) if isinstance(ckpt, dict) else ""
+        self.is_grid_aligner_v10 = (arch in ("ecgparse_grid_aligner_v10", "ECGParseGridAlignerV10")) or ("p2_vtf_gate" in sd)
+        self.is_grid_aligner_v9 = (not self.is_grid_aligner_v10) and ((arch == "ECGParseGridAlignerV9") or ("p2_head_xf.weight" in sd))
+        self.is_dual_costvol_v8 = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and ((arch == "ECGParseDualCostVolAlignerV8") or ("proj_quad_x.block.0.weight" in sd))
+        self.is_dual_costvol_v7c = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and (not self.is_dual_costvol_v8) and ((arch == "ECGParseDualCostVolAlignerV7c") or ("dy_col_proj.0.weight" in sd))
+        self.is_dual_costvol_v7b = (not self.is_grid_aligner_v10) and (not self.is_grid_aligner_v9) and (not self.is_dual_costvol_v8) and (not self.is_dual_costvol_v7c) and ((arch == "ECGParseDualCostVolAlignerV7b") or ("col_proj.0.weight" in sd))
+        self.is_dual_costvol_v7 = self.is_grid_aligner_v10 or self.is_grid_aligner_v9 or self.is_dual_costvol_v8 or self.is_dual_costvol_v7c or self.is_dual_costvol_v7b or (arch == "ECGParseDualCostVolAlignerV7") or ("proj_div.block.0.weight" in sd)
+        self.is_costvol_v3 = (not self.is_dual_costvol_v7) and ((arch == "ECGParseCostVolumeGridAlignerV3") or ("proj_ncc_v1.block.0.weight" in sd))
+        self.is_costvol = (not self.is_dual_costvol_v7) and (self.is_costvol_v3 or (arch == "ECGParseCostVolumeGridAligner") or ("proj_ncc_x2.block.0.weight" in sd))
         # V7b, V8, V9 & V10 default to pure-dx (apply_dy=False); override with aligner_apply_dy=True to also apply dy
         self.apply_dy = (False if (self.is_grid_aligner_v10 or self.is_grid_aligner_v9 or self.is_dual_costvol_v7b or self.is_dual_costvol_v8) else True) if apply_dy is None else bool(apply_dy)
         self.flow_h = FLOW_V10_H if self.is_grid_aligner_v10 else (FLOW_V9_H if self.is_grid_aligner_v9 else (FLOW_V8_H if self.is_dual_costvol_v8 else (FLOW_V7C_H if self.is_dual_costvol_v7c else FLOW_V7_H)))
         self.flow_w = FLOW_V10_W if self.is_grid_aligner_v10 else (FLOW_V9_W if self.is_grid_aligner_v9 else (FLOW_V8_W if self.is_dual_costvol_v8 else (FLOW_V7C_W if self.is_dual_costvol_v7c else FLOW_V7_W)))
         if self.is_grid_aligner_v10:
-            self.aligner_arch = "WaveParseGridAlignerV10"
+            self.aligner_arch = "ECGParseGridAlignerV10"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = int(ckpt.get("cropH", ALIGN_V10_H)) if isinstance(ckpt, dict) else ALIGN_V10_H
@@ -2297,7 +2319,7 @@ class CleanRoomCropPhaseAligner:
             self.span_x_mm_model = float(ckpt.get("spanXmm", ALIGN_V10_SPAN_X_MM)) if isinstance(ckpt, dict) else ALIGN_V10_SPAN_X_MM
             self.span_y_mm_model = float(ckpt.get("spanYmm", ALIGN_V10_SPAN_Y_MM)) if isinstance(ckpt, dict) else ALIGN_V10_SPAN_Y_MM
             self.batch_size = 1
-            self.model: torch.nn.Module = WaveParseGridAlignerV10(
+            self.model: torch.nn.Module = ECGParseGridAlignerV10(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
                 rx_c=int(ckpt.get("rx_c", 10)) if isinstance(ckpt, dict) else 10,
@@ -2316,7 +2338,7 @@ class CleanRoomCropPhaseAligner:
                 p2_res_2d_amp_mm=float(ckpt.get("p2Res2dAmpMm", 0.50)) if isinstance(ckpt, dict) else 0.50,
             )
         elif self.is_grid_aligner_v9:
-            self.aligner_arch = "WaveParseGridAlignerV9"
+            self.aligner_arch = "ECGParseGridAlignerV9"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = int(ckpt.get("cropH", ALIGN_V9_H)) if isinstance(ckpt, dict) else ALIGN_V9_H
@@ -2326,7 +2348,7 @@ class CleanRoomCropPhaseAligner:
             self.span_x_mm_model = float(ckpt.get("spanXmm", ALIGN_V9_SPAN_X_MM)) if isinstance(ckpt, dict) else ALIGN_V9_SPAN_X_MM
             self.span_y_mm_model = float(ckpt.get("spanYmm", ALIGN_V9_SPAN_Y_MM)) if isinstance(ckpt, dict) else ALIGN_V9_SPAN_Y_MM
             self.batch_size = 1 if self.device.type == "mps" else min(self.batch_size, 4)
-            self.model: torch.nn.Module = WaveParseGridAlignerV9(
+            self.model: torch.nn.Module = ECGParseGridAlignerV9(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
                 rx_c=int(ckpt.get("rx_c", 10)) if isinstance(ckpt, dict) else 10,
@@ -2343,7 +2365,7 @@ class CleanRoomCropPhaseAligner:
                 max_dy_mm=float(ckpt.get("maxDyMm", 1.55)) if isinstance(ckpt, dict) else 1.55,
             )
         elif self.is_dual_costvol_v8:
-            self.aligner_arch = "WaveParseDualCostVolAlignerV8"
+            self.aligner_arch = "ECGParseDualCostVolAlignerV8"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = int(ckpt.get("cropH", ALIGN_V8_H)) if isinstance(ckpt, dict) else ALIGN_V8_H
@@ -2353,7 +2375,7 @@ class CleanRoomCropPhaseAligner:
             self.span_x_mm_model = float(ckpt.get("spanXmm", ALIGN_V8_SPAN_X_MM)) if isinstance(ckpt, dict) else ALIGN_V8_SPAN_X_MM
             self.span_y_mm_model = float(ckpt.get("spanYmm", ALIGN_V8_SPAN_Y_MM)) if isinstance(ckpt, dict) else ALIGN_V8_SPAN_Y_MM
             self.batch_size = min(self.batch_size, 4)
-            self.model: torch.nn.Module = WaveParseDualCostVolAlignerV8(
+            self.model: torch.nn.Module = ECGParseDualCostVolAlignerV8(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
                 rx1=int(ckpt.get("rx1", 10)) if isinstance(ckpt, dict) else 10,
@@ -2364,7 +2386,7 @@ class CleanRoomCropPhaseAligner:
                 max_dy_mm=float(ckpt.get("max_dy_mm", 1.5)) if isinstance(ckpt, dict) else 1.5,
             )
         elif self.is_dual_costvol_v7c:
-            self.aligner_arch = "WaveParseDualCostVolAlignerV7c"
+            self.aligner_arch = "ECGParseDualCostVolAlignerV7c"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = int(ckpt.get("cropH", ALIGN_V7C_H)) if isinstance(ckpt, dict) else ALIGN_V7C_H
@@ -2374,7 +2396,7 @@ class CleanRoomCropPhaseAligner:
             self.span_x_mm_model = ALIGN_V7_SPAN_X_MM
             self.span_y_mm_model = ALIGN_V7_SPAN_Y_MM
             self.batch_size = min(self.batch_size, 4)
-            self.model: torch.nn.Module = WaveParseDualCostVolAlignerV7c(
+            self.model: torch.nn.Module = ECGParseDualCostVolAlignerV7c(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
                 rx2=int(ckpt.get("rx2", 12)) if isinstance(ckpt, dict) else 12,
@@ -2383,31 +2405,31 @@ class CleanRoomCropPhaseAligner:
                 ry1=int(ckpt.get("ry1", 4)) if isinstance(ckpt, dict) else 4,
             )
         elif self.is_dual_costvol_v7b:
-            self.aligner_arch = "WaveParseDualCostVolAlignerV7b"
+            self.aligner_arch = "ECGParseDualCostVolAlignerV7b"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = ALIGN_V7_H
             self.crop_w = ALIGN_V7_W
             self.span_x_mm_model = ALIGN_V7_SPAN_X_MM
             self.span_y_mm_model = ALIGN_V7_SPAN_Y_MM
-            self.model = WaveParseDualCostVolAlignerV7b(
+            self.model = ECGParseDualCostVolAlignerV7b(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
             )
         elif self.is_dual_costvol_v7:
-            self.aligner_arch = "WaveParseDualCostVolAlignerV7"
+            self.aligner_arch = "ECGParseDualCostVolAlignerV7"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = ALIGN_V7_H
             self.crop_w = ALIGN_V7_W
             self.span_x_mm_model = ALIGN_V7_SPAN_X_MM
             self.span_y_mm_model = ALIGN_V7_SPAN_Y_MM
-            self.model = WaveParseDualCostVolAlignerV7(
+            self.model = ECGParseDualCostVolAlignerV7(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
             )
         elif self.is_costvol_v3:
-            self.aligner_arch = "WaveParseCostVolumeGridAlignerV3"
+            self.aligner_arch = "ECGParseCostVolumeGridAlignerV3"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = int(ckpt.get("cropH", CROP_ALIGN_H)) if isinstance(ckpt, dict) else CROP_ALIGN_H
@@ -2415,24 +2437,24 @@ class CleanRoomCropPhaseAligner:
             self.span_x_mm_model = float(ckpt.get("spanXmm", LEAD_V3_SPAN_X_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_X_MM
             self.span_y_mm_model = float(ckpt.get("spanYmm", LEAD_V3_SPAN_Y_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_Y_MM
             self.batch_size = min(self.batch_size, 4)
-            self.model = WaveParseCostVolumeGridAlignerV3(
+            self.model = ECGParseCostVolumeGridAlignerV3(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
             )
         elif self.is_costvol:
-            self.aligner_arch = "WaveParseCostVolumeGridAligner"
+            self.aligner_arch = "ECGParseCostVolumeGridAligner"
             self.out_chans = 2
             self.has_vernier = True
             self.crop_h = int(ckpt.get("cropH", 384)) if isinstance(ckpt, dict) else 384
             self.crop_w = int(ckpt.get("cropW", 512)) if isinstance(ckpt, dict) else 512
             self.span_x_mm_model = float(ckpt.get("spanXmm", LEAD_V3_SPAN_X_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_X_MM
             self.span_y_mm_model = float(ckpt.get("spanYmm", LEAD_V3_SPAN_Y_MM)) if isinstance(ckpt, dict) else LEAD_V3_SPAN_Y_MM
-            self.model = WaveParseCostVolumeGridAligner(
+            self.model = ECGParseCostVolumeGridAligner(
                 span_x_mm=self.span_x_mm_model,
                 span_y_mm=self.span_y_mm_model,
             )
         else:
-            self.aligner_arch = "WaveParseCropPhaseAlignNet"
+            self.aligner_arch = "ECGParseCropPhaseAlignNet"
             self.out_chans = int(sd["head.1.weight"].shape[0]) if "head.1.weight" in sd else int(ckpt.get("outChans", 5) if isinstance(ckpt, dict) else 5)
             self.has_vernier = bool(self.out_chans >= 9)
             self.crop_h = int(ckpt.get("cropH", 320 if self.out_chans == 5 else CROP_ALIGN_H)) if isinstance(ckpt, dict) else CROP_ALIGN_H
@@ -2443,7 +2465,7 @@ class CleanRoomCropPhaseAligner:
             backbone = str(ckpt.get("backbone", "resnet34" if "layer3.5.conv1.weight" in sd else "resnet18")) if isinstance(ckpt, dict) else ("resnet34" if "layer3.5.conv1.weight" in sd else "resnet18")
             tf_layers = int(ckpt.get("tfLayers", 2 if "horiz_tf16.1.norm1.weight" in sd else 1)) if isinstance(ckpt, dict) else (2 if "horiz_tf16.1.norm1.weight" in sd else 1)
             use_tf8 = bool(ckpt.get("useTf8", "horiz_tf8.norm1.weight" in sd)) if isinstance(ckpt, dict) else ("horiz_tf8.norm1.weight" in sd)
-            self.model = WaveParseCropPhaseAlignNet(pretrained=False, out_chans=self.out_chans, backbone=backbone, tf_layers=tf_layers, use_tf8=use_tf8)
+            self.model = ECGParseCropPhaseAlignNet(pretrained=False, out_chans=self.out_chans, backbone=backbone, tf_layers=tf_layers, use_tf8=use_tf8)
         self.model.load_state_dict({k: v.float() for k, v in sd.items()}, strict=True)
         self.model.eval().to(self.device)
 
@@ -2576,7 +2598,7 @@ class CleanRoomCropPhaseAligner:
         post_bilat_dx_mm: float = 0.0,
         post_bilat_range_mm: float = 0.08,
     ) -> list[tuple[np.ndarray, np.ndarray, float]]:
-        """Exact `remap_sx1` inference path for `WaveParseDualCostVolAlignerV7b` (pure-dx default, flip TTA, page stitching)."""
+        """Exact `remap_sx1` inference path for `ECGParseDualCostVolAlignerV7b` (pure-dx default, flip TTA, page stitching)."""
         self.model.eval()
         H, W = self.crop_h, self.crop_w
         Ha, Wa = self.flow_h, self.flow_w
@@ -2758,7 +2780,7 @@ class CleanRoomCropPhaseAligner:
         post_bilat_dx_mm: float = 0.0,
         post_bilat_range_mm: float = 0.08,
     ) -> list[tuple[np.ndarray, np.ndarray, float]]:
-        """Full-page multi-row joint `WaveParseGridAlignerV10` inference (`512 x 5200` over `160 x 260 mm`),
+        """Full-page multi-row joint `ECGParseGridAlignerV10` inference (`512 x 5200` over `160 x 260 mm`),
         slicing exact `(64, 400)` per-crop displacement fields for `_decode_and_assemble_for_decoder`."""
         self.model.eval()
         n = len(crop_xlefts_mm)
@@ -3234,7 +3256,7 @@ class CleanRoomFullRowTimingAligner:
         self.CANVAS_W = int(meta.get("canvasW", self.CANVAS_W))
         self.n_passes = int(n_passes) if n_passes is not None else int(meta.get("nPasses", 1))
         self.in_chans = in_ch
-        self.model = WaveParseFullRowTimingNet(pretrained=False, in_chans=in_ch, pure_lowrank=pure_lr, col_stride=c_stride)
+        self.model = ECGParseFullRowTimingNet(pretrained=False, in_chans=in_ch, pure_lowrank=pure_lr, col_stride=c_stride)
         self.model.load_state_dict(sd, strict=True)
         self.model.to(self.device).eval()
 
@@ -3862,7 +3884,7 @@ def _estimate_1mm_locked_phase_mm(
 
 
 class CleanRoomPageGridRefiner:
-    """Inference wrapper for Cycle 11 `WaveParsePageGridRefinerV1` (100% MIT, ~14 MB fp16)."""
+    """Inference wrapper for Cycle 11 `ECGParsePageGridRefinerV1` (100% MIT, ~14 MB fp16)."""
 
     def __init__(self, weights_path: Path, device: str = "auto") -> None:
         self.weight_path = Path(weights_path)
@@ -3870,7 +3892,7 @@ class CleanRoomPageGridRefiner:
         ckpt = _load_cleanroom_checkpoint(self.weight_path)
         state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
         self.px_per_mm = float(ckpt.get("px_per_mm", PAGE_REFINER_PX_PER_MM)) if isinstance(ckpt, dict) else PAGE_REFINER_PX_PER_MM
-        self.model = WaveParsePageGridRefinerV1(
+        self.model = ECGParsePageGridRefinerV1(
             px_per_mm=self.px_per_mm,
             rx1=int(ckpt.get("rx1", 4)) if isinstance(ckpt, dict) else 4,
             ry1=int(ckpt.get("ry1", 4)) if isinstance(ckpt, dict) else 4,
@@ -3994,7 +4016,7 @@ def _build_page_refiner_remap(
     return mx_pr, my_pr, True
 
 
-class WaveParseCleanRoomDigitizer:
+class ECGParseCleanRoomDigitizer:
     """Complete 100% MIT universal ECG digitizer (any layout, flatbed or curved phone photo)."""
 
     def __init__(
@@ -4725,7 +4747,7 @@ class WaveParseCleanRoomDigitizer:
             orig_xy_by_segment=orig_xy,
             elapsed_seconds=time.monotonic() - t0,
             metadata={
-                "decoder": "waveparse_cleanroom_mit_v1",
+                "decoder": "ecgparse_cleanroom_mit_v1",
                 "secondaryDecoderWeights": self.secondary_decoder.weight_path.name if self.secondary_decoder is not None else None,
                 "twoDecoderEnsemble": ensemble_telemetry,
                 "cropAlignerArch": self.crop_aligner.aligner_arch if self.crop_aligner is not None else None,
@@ -5202,7 +5224,7 @@ class WaveParseCleanRoomDigitizer:
         dict[str, Any],
         dict[str, Any],
     ]:
-        """Universal all-7-layout multi-pass full-page decode for WaveParsePageGridFormerV1 (ZERO V7b)."""
+        """Universal all-7-layout multi-pass full-page decode for ECGParsePageGridFormerV1 (ZERO V7b)."""
         H, W = decoder.crop_h, decoder.crop_w
         span_x_mm = float(decoder.span_x_mm)
         span_y_mm = float(decoder.span_y_mm)

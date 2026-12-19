@@ -14,7 +14,7 @@ Inputs: local PNG/JPEG/WebP/single-frame TIFF/PDF paths, at most 50 MB, 80 milli
 decoded pixels and 32,768 pixels on either edge. Source decoding and capture
 preflight run before admission. Unsupported devices, quality presets, protocol
 versions and timeout bounds are rejected. Result JSON keeps the engine's fields,
-with schema version, WaveParse provenance and absolute artifact paths added.
+with schema version, ECGParse provenance and absolute artifact paths added.
 TypeScript declarations describe the existing engine metadata; Python TypedDict
 describes common result fields and leaves detailed evolving QA/provenance maps
 extensible.
@@ -22,9 +22,9 @@ extensible.
 The `device` option defaults to `"auto"`, selecting Apple Silicon MPS on
 `darwin-arm64` when available and CPU on `linux-x64`. Pass `"cpu"` or `"mps"`
 to override explicitly; unsupported device strings (such as `"cuda"`) are
-rejected with `invalid_request`. The returned `waveparse.device` records the
+rejected with `invalid_request`. The returned `ecgparse.device` records the
 actual resolved compute device (`"mps"` or `"cpu"`), and
-`waveparse.requestedDevice` records the requested setting.
+`ecgparse.requestedDevice` records the requested setting.
 
 The default `production` mode runs the MIT clean-room 3-stage digitization stack
 (or lossless vector PDF extraction) with corroborated calibration,
@@ -32,9 +32,9 @@ reference-free physics checks, and fail-closed automatic-interpretation refusal
 gating. The `quality` option selects `"fast"` (default: `RectV5 +
 GridAlignerV10.1 + GFv7.2 ConvNeXt-Base`, `~344.7 MB`) or `"flagship"` (opt-in
 dual-backbone ensemble adding `GFv7.2 SwinV2-Base`, `+214.5 MB`, installed via
-`ecg-waveparse setup --quality flagship`). Requesting `"flagship"` without the
+`ecgparse setup --quality flagship`). Requesting `"flagship"` without the
 optional checkpoint installed fails closed with `runtime_unavailable`. The
-returned `waveparse.quality` records the preset used.
+returned `ecgparse.quality` records the preset used.
 
 When digitizing multiple ECGs in one process, use a persistent warm session
 (`with Digitizer(...) as d:` or `async with Digitizer(...) as d:` in Python, or
@@ -63,7 +63,7 @@ both `reliability` and `digitizer.candidates[0].qa`:
 The legacy `mode="trace"` option (`{ mode:
 "trace" }` in JavaScript, `--mode trace` in the CLI) relied on the removed
 `Open-ECG-Digitizer` fallback and fails closed with `status: "failed"` starting
-in `v0.5.0`. The returned `waveparse.mode` records the requested operation;
+in `v0.5.0`. The returned `ecgparse.mode` records the requested operation;
 historical runs may omit it. No population availability or clinical validation
 claim follows from the choice of mode or quality preset.
 

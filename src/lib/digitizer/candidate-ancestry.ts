@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import runtime from "../../../config/waveparse-runtime.json"
+import runtime from "../../../config/ecgparse-runtime.json"
 import type { DigitizerCandidateSummary } from "@/lib/runs"
 import type { LayoutGeometryReport, PreprocessingReport } from "@/lib/digitizer/contracts"
 import { candidateCapabilities } from "@/lib/digitizer/candidate-capabilities"

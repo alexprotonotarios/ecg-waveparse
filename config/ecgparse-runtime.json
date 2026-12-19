@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "runtimeId": "ecgparse-0.8.0-mit",
+  "node": "22.22.2",
+  "python": "3.12.9",
+  "cleanroomModels": [
+    {
+      "path": "cleanroom/v3/grid-rectifier-v5-zerod0/ecgparse-grid-rectifier-v5-fp16.pt",
+      "bytes": 119216546,
+      "sha256": "ceb036828bf6a8499b409a0fe289b4c81e28bec2f268e31041a0b20e36b3b180",
+      "url": "https://github.com/alexprotonotarios/ecgparse/releases/download/v0.8.0/ecgparse-grid-rectifier-v5-fp16.pt",
+      "license": "MIT"
+    },
+    {
+      "path": "cleanroom/v3/grid-aligner-v101-adfcliff-zerod0/ecgparse-grid-aligner-v101-fp16.pt",
+      "bytes": 10559383,
+      "sha256": "a7e8ca1c4c97424f6a789a35de96e79bb71c4afb669e57724427b54f6e99949d",
+      "url": "https://github.com/alexprotonotarios/ecgparse/releases/download/v0.8.0/ecgparse-grid-aligner-v101-fp16.pt",
+      "license": "MIT"
+    },
+    {
+      "path": "cleanroom/v3/lead-decoder-gridformer-v72-convnext-base-zerod0/ecgparse-gridformer-v72-convnext-base-fp16.pt",
+      "bytes": 214930610,
+      "sha256": "1e7590f9503b2330780b09341510ec483985e0d891bee6badf2f513aef7ca09a",
+      "url": "https://github.com/alexprotonotarios/ecgparse/releases/download/v0.8.0/ecgparse-gridformer-v72-convnext-base-fp16.pt",
+      "license": "MIT"
+    }
+  ],
+  "optionalModels": [
+    {
+      "quality": "flagship",
+      "path": "cleanroom/v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/ecgparse-gridformer-v72-swinv2-base-fp16.pt",
+      "bytes": 214451299,
+      "sha256": "6045acb8e38bf307de5c802aae0c56e07e75c32d11ec09baece894b79b5c6804",
+      "url": "https://github.com/alexprotonotarios/ecgparse/releases/download/v0.8.0/ecgparse-gridformer-v72-swinv2-base-fp16.pt",
+      "license": "MIT"
+    }
+  ],
+  "ocrModels": [
+    {
+      "path": "rapidocr/models/PP-OCRv6_det_small.onnx",
+      "bytes": 9929594,
+      "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f"
+    },
+    {
+      "path": "rapidocr/models/PP-OCRv6_rec_small.onnx",
+      "bytes": 21234383,
+      "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
+    },
+    {
+      "path": "rapidocr/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+      "bytes": 585532,
+      "sha256": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c"
+    }
+  ],
+  "bootstrapSha256": "c808dd8d2565eba55a10b2e09429ab02b5057668dee5e22cae33cfa69d8d4773",
+  "platforms": {
+    "darwin-arm64": {
+      "requirements": "requirements-runtime-macos-arm64.txt",
+      "requirementsSha256": "b910bd9a0a8a946a6ca0e2a014b53f7472ee278652aa05220888bf72d454694c"
+    },
+    "linux-x64": {
+      "requirements": "requirements-runtime-linux-x64.txt",
+      "requirementsSha256": "44381c90d19c629538fe0e5e71a88a9778aaf5b811b3e29f1bb3bb5416235f44"
+    }
+  }
+}

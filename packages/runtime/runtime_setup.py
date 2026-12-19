@@ -1,4 +1,4 @@
-"""Explicit installation and offline verification for the WaveParse runtime.
+"""Explicit installation and offline verification for the ECGParse runtime.
 
 Only setup performs network access. It never modifies the calling environment.
 """
@@ -51,7 +51,7 @@ def host_target() -> str:
 
 def default_directory(manifest: dict) -> Path:
     base = Path.home() / "Library/Caches" if sys.platform == "darwin" else Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return base / "ecg-waveparse" / manifest["runtimeId"] / host_target()
+    return base / "ecgparse" / manifest["runtimeId"] / host_target()
 
 
 def run(command: list[str], *, storage_directory: Path | None = None, **kwargs) -> None:
@@ -66,7 +66,7 @@ def verify_toolchain(manifest: dict) -> None:
         raise RuntimeError(f"CPython {manifest['python']} required; found {platform.python_version()}.")
     if platform.python_implementation() != "CPython":
         raise RuntimeError("CPython is required.")
-    node = os.environ.get("WAVEPARSE_NODE") or shutil.which("node")
+    node = os.environ.get("ECGPARSE_NODE") or shutil.which("node")
     if not node:
         raise RuntimeError(f"Node.js {manifest['node']} is required.")
     version = subprocess.check_output([node, "--version"], text=True).strip()
@@ -84,7 +84,7 @@ def download(url: str, destination: Path, expected_hash: str | None = None) -> N
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".partial")
     assert_storage_write(destination.parent)
-    request = urllib.request.Request(url, headers={"User-Agent": "ecg-waveparse-runtime-setup"})
+    request = urllib.request.Request(url, headers={"User-Agent": "ecgparse-runtime-setup"})
     with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
         if not response.geturl().startswith("https://"):
             raise RuntimeError("Insecure download redirect refused.")
@@ -111,10 +111,10 @@ import onnxruntime as ort
 ort.disable_telemetry_events()
 import torch, cv2, numpy, scipy, pandas, rapidocr
 sys.path.insert(0, sys.argv[2])
-from ecg_pipeline.cleanroom.grid_rectifier_v5 import WaveParseGridRectifierV5
-from ecg_pipeline.cleanroom.grid_aligner_v10 import WaveParseGridAlignerV10
-from ecg_pipeline.cleanroom.gridformer_v7 import WaveParseGridFormerV7
-from ecg_pipeline.cleanroom.pipeline import WaveParseCleanRoomDigitizer
+from ecg_pipeline.cleanroom.grid_rectifier_v5 import ECGParseGridRectifierV5
+from ecg_pipeline.cleanroom.grid_aligner_v10 import ECGParseGridAlignerV10
+from ecg_pipeline.cleanroom.gridformer_v7 import ECGParseGridFormerV7
+from ecg_pipeline.cleanroom.pipeline import ECGParseCleanRoomDigitizer
 from ecg_pipeline.native_grid_digitizer import trace_path
 import matplotlib
 matplotlib.use("Agg", force=True)
@@ -135,7 +135,7 @@ print(json.dumps({"rapidocrRoot": str(Path(rapidocr.__file__).parent), "plotting
     result = json.loads(response)
     if result["plottingBackend"].lower() != "agg":
         raise RuntimeError("Local runtime requires the non-interactive Agg plotting backend.")
-    manifest = json.loads((resources / "config/waveparse-runtime.json").read_text())
+    manifest = json.loads((resources / "config/ecgparse-runtime.json").read_text())
     for model in manifest["ocrModels"]:
         file = Path(result["rapidocrRoot"]) / model["path"].removeprefix("rapidocr/")
         if not file.is_file() or digest(file) != model["sha256"]:
@@ -166,7 +166,7 @@ def doctor(directory: Path, resources: Path, manifest: dict, device: str, qualit
     verify_toolchain(manifest)
     if device not in ("auto", "cpu", "mps") or (device == "mps" and host_target() != "darwin-arm64"):
         raise RuntimeError("The requested device is unsupported.")
-    expected_manifest = digest(resources / "config/waveparse-runtime.json")
+    expected_manifest = digest(resources / "config/ecgparse-runtime.json")
     if require_receipt:
         receipt = json.loads((directory / "installed.json").read_text())
         if receipt.get("manifestSha256") != expected_manifest or receipt.get("target") != host_target():
@@ -180,7 +180,7 @@ def doctor(directory: Path, resources: Path, manifest: dict, device: str, qualit
             if model["path"] in optional_paths:
                 raise RuntimeError(
                     f"Optional flagship MIT model missing or invalid: {model['path']}. "
-                    "Run 'ecg-waveparse setup --quality flagship' to install it."
+                    "Run 'ecgparse setup --quality flagship' to install it."
                 )
             raise RuntimeError(f"Clean-room MIT model integrity mismatch: {model['path']}")
     requirement = resources / manifest["platforms"][host_target()]["requirements"]
@@ -208,7 +208,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str, quality
     with lock_path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if (directory / "installed.json").exists():
-            expected_manifest = digest(resources / "config/waveparse-runtime.json")
+            expected_manifest = digest(resources / "config/ecgparse-runtime.json")
             receipt = json.loads((directory / "installed.json").read_text())
             if receipt.get("manifestSha256") != expected_manifest or receipt.get("target") != host_target():
                 raise RuntimeError("Installed runtime belongs to a different manifest or platform; choose a new --runtime-dir or reinstall.")
@@ -247,7 +247,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str, quality
                 rewritten = data.replace(str(stage).encode(), str(directory).encode())
                 assert_storage_write(script.parent, len(rewritten))
                 script.write_bytes(rewritten)
-        receipt = json.dumps({"manifestSha256": digest(resources / "config/waveparse-runtime.json"), "target": host_target()})
+        receipt = json.dumps({"manifestSha256": digest(resources / "config/ecgparse-runtime.json"), "target": host_target()})
         assert_storage_write(stage, len(receipt.encode()))
         (stage / "installed.json").write_text(receipt)
         stage.rename(directory)
@@ -255,7 +255,7 @@ def setup(directory: Path, resources: Path, manifest: dict, device: str, quality
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Explicit runtime setup and offline verification for ECG WaveParse")
+    parser = argparse.ArgumentParser(description="Explicit runtime setup and offline verification for ECGParse")
     parser.add_argument("operation", choices=["setup", "doctor"])
     parser.add_argument("--resource-root", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--runtime-dir", type=Path)
@@ -264,16 +264,16 @@ def main() -> None:
     parser.add_argument("--quality", default="fast", choices=["fast", "flagship"])
     args = parser.parse_args()
     resources = args.resource_root.resolve()
-    manifest = json.loads((resources / "config/waveparse-runtime.json").read_text())
+    manifest = json.loads((resources / "config/ecgparse-runtime.json").read_text())
     directory = (args.runtime_dir or default_directory(manifest)).resolve()
     operation = setup if args.operation == "setup" else doctor
     result = operation(directory, resources, manifest, args.device, args.quality)
     if args.workspace_dir:
         args.workspace_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        assert_storage_write(args.workspace_dir, len(b"waveparse"))
+        assert_storage_write(args.workspace_dir, len(b"ecgparse"))
         with tempfile.TemporaryFile(dir=args.workspace_dir) as probe:
-            assert_storage_write(args.workspace_dir, len(b"waveparse"))
-            probe.write(b"waveparse"); probe.flush(); os.fsync(probe.fileno())
+            assert_storage_write(args.workspace_dir, len(b"ecgparse"))
+            probe.write(b"ecgparse"); probe.flush(); os.fsync(probe.fileno())
     print(json.dumps(result))
 
 

@@ -1,11 +1,11 @@
 {
-  "name": "ecg-waveparse-source",
+  "name": "ecgparse-source",
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@10.34.5",
   "scripts": {
-    "waveparse:build": "node scripts/build-waveparse.mjs",
-    "waveparse:verify": "node scripts/verify-waveparse-packages.mjs"
+    "ecgparse:build": "node scripts/build-ecgparse.mjs",
+    "ecgparse:verify": "node scripts/verify-ecgparse-packages.mjs"
   },
   "dependencies": {
     "tsx": "^4.20.6"

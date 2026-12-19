@@ -1,4 +1,4 @@
-"""WaveParse v0.6.0 `0%-D0` MIT-Safe Stride-1 Global-Context Grid Rectifier (`WaveParseGridRectifierV5`).
+"""ECGParse v0.6.0 `0%-D0` MIT-Safe Stride-1 Global-Context Grid Rectifier (`ECGParseGridRectifierV5`).
 
 100% pure clean-room MIT architecture backed by BSD-3-Clause `torchvision` ImageNet-1K
 `ConvNeXt` (`convnext_small` default, optional `convnext_tiny` / `convnext_base`) with:
@@ -12,7 +12,7 @@
     resolution-agnostic sinusoidal 1D positional encodings so grid orientation and 5-mm lattice
     phase propagate cleanly across large glare hotspots, harsh cast shadows, occluding fingers,
     and sharp `28°` developable tri-folds with minimal cycle slips.
-  - **Exact `WaveParseGridRectifierV4` drop-in I/O contract**:
+  - **Exact `ECGParseGridRectifierV4` drop-in I/O contract**:
       Input:  `(B, 3, H, W)` float RGB in `[0, 1]` (buffer-registered ImageNet normalization inside).
       Output: dict:
         - `orientation_logits`: `(B, 4)` — `rot_k` such that `np.rot90(rgb, k=rot_k)` restores upright.
@@ -152,7 +152,7 @@ _BACKBONE_DIMS: dict[str, tuple[int, int, int, int]] = {
 }
 
 
-class WaveParseGridRectifierV5(nn.Module):
+class ECGParseGridRectifierV5(nn.Module):
     """Zero-BatchNorm ConvNeXt + Axial Global Context + Stride-1 ECG 5-mm Grid Rectifier (100% MIT)."""
 
     def __init__(
@@ -231,7 +231,7 @@ class WaveParseGridRectifierV5(nn.Module):
 
     def config_dict(self) -> dict[str, object]:
         return {
-            "arch": "WaveParseGridRectifierV5",
+            "arch": "ECGParseGridRectifierV5",
             "backbone": self.backbone_name,
             "ctx_dim": self.ctx_dim,
             "axial_layers": self.axial_layers_count,

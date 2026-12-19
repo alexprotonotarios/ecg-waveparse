@@ -1,6 +1,6 @@
 {
-  "name": "ecg-waveparse",
-  "version": "0.7.0",
+  "name": "ecgparse",
+  "version": "0.8.0",
   "description": "Local ECG image-to-signal digitization with a shared, versioned MIT engine",
   "license": "MIT",
   "type": "module",
@@ -11,10 +11,10 @@
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.cjs" },
     "./package.json": "./package.json"
   },
-  "bin": { "ecg-waveparse": "./dist/cli.cjs" },
+  "bin": { "ecgparse": "./dist/cli.cjs" },
   "engines": { "node": "22.22.2" },
   "files": ["dist", "runtime", "docs", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
-  "repository": { "type": "git", "url": "https://github.com/alexprotonotarios/ecg-waveparse.git", "directory": "packages/javascript" },
-  "homepage": "https://github.com/alexprotonotarios/ecg-waveparse",
+  "repository": { "type": "git", "url": "https://github.com/alexprotonotarios/ecgparse.git", "directory": "packages/javascript" },
+  "homepage": "https://github.com/alexprotonotarios/ecgparse",
   "scripts": { "prepublishOnly": "node -e \"throw new Error('Publication is disabled for release preparation.')\"" }
 }

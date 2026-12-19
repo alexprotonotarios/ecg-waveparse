@@ -1,4 +1,4 @@
-"""WaveParse Clean-Room MIT Neural ECG Digitizer.
+"""ECGParse Clean-Room MIT Neural ECG Digitizer.
 
 Independently authored MIT-licensed architecture & training pipeline using only
 open-access CC-BY-4.0 multi-hospital waveforms (PhysioNet Challenge 2021:
