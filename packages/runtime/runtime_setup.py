@@ -96,7 +96,7 @@ def download(url: str, destination: Path, expected_hash: str | None = None) -> N
     partial.replace(destination)
 
 
-def verify_dependencies(python: Path, requirements: Path, resources: Path, device: str) -> None:
+def verify_dependencies(python: Path, requirements: Path, resources: Path, device: str) -> str:
     probe = r'''
 import importlib.metadata as m, json, os, platform, re, sys
 from pathlib import Path
@@ -123,9 +123,13 @@ figure = plt.figure(figsize=(1, 1))
 figure.canvas.draw()
 plt.close(figure)
 if "matplotlib.backends._macosx" in sys.modules: raise RuntimeError("GUI plotting backend loaded in local runtime")
-if sys.argv[3] == "mps" and not torch.backends.mps.is_available(): raise RuntimeError("MPS is unavailable")
+requested = sys.argv[3]
+mps_available = bool(torch.backends.mps.is_available())
+if requested == "mps" and not mps_available: raise RuntimeError("MPS is unavailable")
+is_darwin_arm64 = platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
+resolved_device = "mps" if (requested == "mps" or (requested == "auto" and is_darwin_arm64 and mps_available)) else "cpu"
 if platform.python_version() != "3.12.9": raise RuntimeError("Wrong inference Python version")
-print(json.dumps({"rapidocrRoot": str(Path(rapidocr.__file__).parent), "plottingBackend": matplotlib.get_backend()}))
+print(json.dumps({"rapidocrRoot": str(Path(rapidocr.__file__).parent), "plottingBackend": matplotlib.get_backend(), "resolvedDevice": resolved_device}))
 '''
     response = subprocess.check_output([str(python), "-c", probe, str(requirements), str(resources), device], text=True, timeout=300, env={**os.environ, "PYTHONNOUSERSITE": "1", "MPLBACKEND": "Agg"})
     result = json.loads(response)
@@ -137,6 +141,7 @@ print(json.dumps({"rapidocrRoot": str(Path(rapidocr.__file__).parent), "plotting
         if not file.is_file() or digest(file) != model["sha256"]:
             raise RuntimeError(f"OCR model integrity mismatch: {model['path']}")
     subprocess.run([str(python), "-m", "pip", "check"], check=True, capture_output=True, text=True, timeout=60)
+    return str(result["resolvedDevice"])
 
 
 def models_for_quality(manifest: dict, quality: str) -> list[dict]:
@@ -159,7 +164,7 @@ def models_for_quality(manifest: dict, quality: str) -> list[dict]:
 def doctor(directory: Path, resources: Path, manifest: dict, device: str, quality: str = "fast", *, require_receipt: bool = True) -> dict:
     assert_storage_write(directory)
     verify_toolchain(manifest)
-    if device not in ("cpu", "mps") or (device == "mps" and host_target() != "darwin-arm64"):
+    if device not in ("auto", "cpu", "mps") or (device == "mps" and host_target() != "darwin-arm64"):
         raise RuntimeError("The requested device is unsupported.")
     expected_manifest = digest(resources / "config/waveparse-runtime.json")
     if require_receipt:
@@ -181,13 +186,14 @@ def doctor(directory: Path, resources: Path, manifest: dict, device: str, qualit
     requirement = resources / manifest["platforms"][host_target()]["requirements"]
     if digest(requirement) != manifest["platforms"][host_target()]["requirementsSha256"]:
         raise RuntimeError("Packaged requirements lock was modified.")
-    verify_dependencies(engine / ".venv/bin/python", requirement, resources, device)
+    resolved_device = verify_dependencies(engine / ".venv/bin/python", requirement, resources, device)
     return {
         "ok": True,
         "target": host_target(),
         "runtimeDir": str(directory),
         "manifestSha256": expected_manifest,
-        "device": device,
+        "device": resolved_device,
+        "requestedDevice": device,
         "quality": quality,
         "plottingBackend": "Agg",
     }
@@ -254,7 +260,7 @@ def main() -> None:
     parser.add_argument("--resource-root", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--workspace-dir", type=Path)
-    parser.add_argument("--device", default="cpu", choices=["cpu", "mps"])
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "mps"])
     parser.add_argument("--quality", default="fast", choices=["fast", "flagship"])
     args = parser.parse_args()
     resources = args.resource_root.resolve()

@@ -308,7 +308,19 @@ class _TransformerBlock1D(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.norm1(x)
-        attn_out, _ = self.attn(h, h, h, need_weights=False)
+        b, seq_len, dim = h.shape
+        nh = self.attn.num_heads
+        hd = dim // nh
+        qkv = F.linear(h, self.attn.in_proj_weight, self.attn.in_proj_bias)
+        q, k, v = qkv.view(b, seq_len, 3, nh, hd).permute(2, 0, 3, 1, 4).unbind(0)
+        attn_out = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            dropout_p=self.attn.dropout if self.training else 0.0,
+            is_causal=False,
+        )
+        attn_out = self.attn.out_proj(attn_out.transpose(1, 2).reshape(b, seq_len, dim))
         x = x + attn_out
         x = x + self.mlp(self.norm2(x))
         return x
@@ -7443,9 +7455,11 @@ class GridShiftTokenizerV6(nn.Module):
         ref5: torch.Tensor,
         ref1: torch.Tensor,
         ref_div: torch.Tensor,
+        *,
+        has_dividers: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute zero-parameter multi-scale Grid + Black-K divider NCC tensors `(raw, div_raw, has_grid)`."""
-        _, _, h, w = rgb.shape
+        b, _, h, w = rgb.shape
         has_grid = (ref5.abs().amax(dim=(1, 2, 3), keepdim=True) > 0.05).float()
         zsc = InDecoderGridNCCWarp._spatial_zscore
 
@@ -7475,19 +7489,23 @@ class GridShiftTokenizerV6(nn.Module):
         gy_clean = InDecoderGridNCCWarp._ink_inpainted_grid_channels(rgb_y)
         cy5_c = _sym_box_ncc_1d_y(zsc(r5_y.mean(dim=3, keepdim=True)), zsc(gy_clean), self.ry_c, (4, 2), (7, 9))
 
-        # 5) Aperiodic Black-K vertical column-divider NCC (mid 10 px/mm & coarse 5 px/mm -> s8)
-        k_full = _fixed_black_k_2ch(rgb)
-        k_x2 = F.avg_pool2d(k_full, kernel_size=(4, 2), stride=(4, 2))
-        rd_x2 = F.avg_pool2d(ref_div.float(), kernel_size=(4, 2), stride=(4, 2))
-        cdiv_m = _sym_div_ncc_1d_x(rd_x2, k_x2, self.rx_m, (2, 4), (5, 3))
-        k_x4 = F.avg_pool2d(k_x2, kernel_size=2, stride=2)
-        rd_x4 = F.avg_pool2d(rd_x2, kernel_size=2, stride=2)
-        cdiv_c = _sym_div_ncc_1d_x(rd_x4, k_x4, self.rx_c, (1, 2), (5, 3))
-
         def _fit(t: torch.Tensor) -> torch.Tensor:
             return t if t.shape[-2:] == tgt_hw else F.interpolate(t, size=tgt_hw, mode="bilinear", align_corners=False)
 
-        div_raw = torch.cat([_fit(cdiv_c), _fit(cdiv_m)], dim=1) * has_grid
+        # 5) Aperiodic Black-K vertical column-divider NCC (bit-exact zeros when crop has no dividers)
+        if has_dividers is False:
+            div_ch = 2 * ((2 * self.rx_c + 1) + (2 * self.rx_m + 1))
+            div_raw = torch.zeros((b, div_ch, tgt_hw[0], tgt_hw[1]), device=rgb.device, dtype=torch.float32)
+        else:
+            k_full = _fixed_black_k_2ch(rgb)
+            k_x2 = F.avg_pool2d(k_full, kernel_size=(4, 2), stride=(4, 2))
+            rd_x2 = F.avg_pool2d(ref_div.float(), kernel_size=(4, 2), stride=(4, 2))
+            cdiv_m = _sym_div_ncc_1d_x(rd_x2, k_x2, self.rx_m, (2, 4), (5, 3))
+            k_x4 = F.avg_pool2d(k_x2, kernel_size=2, stride=2)
+            rd_x4 = F.avg_pool2d(rd_x2, kernel_size=2, stride=2)
+            cdiv_c = _sym_div_ncc_1d_x(rd_x4, k_x4, self.rx_c, (1, 2), (5, 3))
+            div_raw = torch.cat([_fit(cdiv_c), _fit(cdiv_m)], dim=1) * has_grid
+
         raw = torch.cat([_fit(cx5_c), _fit(cx5_m), _fit(cx5_f), _fit(cx1_f), _fit(cy5_c), div_raw], dim=1) * has_grid
         return raw, div_raw, has_grid
 
@@ -7499,6 +7517,7 @@ class GridShiftTokenizerV6(nn.Module):
         ref_div: torch.Tensor,
         *,
         precomputed_ncc: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        has_dividers: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         _, _, h, w = rgb.shape
         if precomputed_ncc is not None:
@@ -7507,7 +7526,7 @@ class GridShiftTokenizerV6(nn.Module):
             div_raw = div_raw.to(device=rgb.device)
             has_grid = has_grid.to(device=rgb.device, dtype=torch.float32)
         else:
-            raw, div_raw, has_grid = self.compute_raw_ncc(rgb, ref5, ref1, ref_div)
+            raw, div_raw, has_grid = self.compute_raw_ncc(rgb, ref5, ref1, ref_div, has_dividers=has_dividers)
 
         hg_d = has_grid.to(rgb.dtype)
         gc = self.fuse(raw.to(rgb.dtype)) * hg_d
@@ -7642,6 +7661,11 @@ class DualPassGridShift2D(nn.Module):
         nn.init.normal_(self.p2_y[-1].weight, std=float(shift_init_std) * 0.5)
         nn.init.zeros_(self.p2_y[-1].bias)
 
+    @torch.no_grad()
+    def compute_pass1_q1(self, rgb: torch.Tensor, has_grid: torch.Tensor) -> torch.Tensor:
+        """Compute zero-parameter Pass-1 quadrature map reusable across flagship backbones."""
+        return _extract_quad_v6_s4(rgb, has_grid, self.span_x_mm, self.span_y_mm, mode="pass1")
+
     def forward(
         self,
         ctx_s4: torch.Tensor,
@@ -7651,6 +7675,8 @@ class DualPassGridShift2D(nn.Module):
         has_grid: torch.Tensor,
         *,
         extra_feats: list[torch.Tensor] | None = None,
+        has_dividers: bool | None = None,
+        precomputed_q1: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, list[torch.Tensor], dict[str, torch.Tensor]]:
         b, _, h4, w4 = feat_s4.shape
         _, _, h_in, w_in = rgb.shape
@@ -7660,7 +7686,11 @@ class DualPassGridShift2D(nn.Module):
 
         # ---- Pass 1: Coarse Legendre + Black-K divider anchor Transformer ----
         with torch.no_grad():
-            q1 = _extract_quad_v6_s4(rgb, has_grid, self.span_x_mm, self.span_y_mm, mode="pass1")
+            q1 = (
+                precomputed_q1.to(device=dev)
+                if precomputed_q1 is not None
+                else _extract_quad_v6_s4(rgb, has_grid, self.span_x_mm, self.span_y_mm, mode="pass1")
+            )
             if q1.shape[-2:] != (h4, w4):
                 q1 = F.interpolate(q1, size=(h4, w4), mode="bilinear", align_corners=False)
         q1_f = self.q1_proj(q1.to(feat_s4.dtype)) * hg_d
@@ -7695,24 +7725,24 @@ class DualPassGridShift2D(nn.Module):
 
         # ---- Pass 2: Unwrapped sharp 1-mm non-ink quadrature + 20 px/mm residual divider NCC ----
         with torch.no_grad():
-            if float(hg.max()) > 0.5:
-                dx_c_rgb = F.interpolate(dx_coarse_mm.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
-                    float(w_in) / self.span_x_mm
-                )
-                dy_c_rgb = F.interpolate(dy_coarse_mm.detach(), size=(1, w_in), mode="bilinear", align_corners=False).expand(
-                    b, 1, h_in, w_in
-                ) * (float(h_in) / self.span_y_mm)
-                rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
-                rgb_al = hg * rgb_al + (1.0 - hg) * rgb.float()
-            else:
-                rgb_al = rgb.float()
+            dx_c_rgb = F.interpolate(dx_coarse_mm.detach(), size=(h_in, w_in), mode="bilinear", align_corners=False) * (
+                float(w_in) / self.span_x_mm
+            )
+            dy_c_rgb = F.interpolate(dy_coarse_mm.detach(), size=(1, w_in), mode="bilinear", align_corners=False).expand(
+                b, 1, h_in, w_in
+            ) * (float(h_in) / self.span_y_mm)
+            rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
+            rgb_al = hg * rgb_al + (1.0 - hg) * rgb.float()
             q2 = _extract_quad_v6_s4(rgb_al, has_grid, self.span_x_mm, self.span_y_mm, mode="pass2")
-            k_al = _fixed_black_k_2ch(rgb_al)
-            cdiv_f = _sym_div_ncc_1d_x(ref_div.float(), k_al, self.rx_div_fine, (4, 4), (5, 3)) * hg
             if q2.shape[-2:] != (h4, w4):
                 q2 = F.interpolate(q2, size=(h4, w4), mode="bilinear", align_corners=False)
-            if cdiv_f.shape[-2:] != (h4, w4):
-                cdiv_f = F.interpolate(cdiv_f, size=(h4, w4), mode="bilinear", align_corners=False)
+            if has_dividers is False:
+                cdiv_f = torch.zeros((b, 2 * (2 * self.rx_div_fine + 1), h4, w4), device=dev, dtype=torch.float32)
+            else:
+                k_al = _fixed_black_k_2ch(rgb_al)
+                cdiv_f = _sym_div_ncc_1d_x(ref_div.float(), k_al, self.rx_div_fine, (4, 4), (5, 3)) * hg
+                if cdiv_f.shape[-2:] != (h4, w4):
+                    cdiv_f = F.interpolate(cdiv_f, size=(h4, w4), mode="bilinear", align_corners=False)
             p2_in = torch.cat([q2, cdiv_f], dim=1)
 
         dx_c_s4_px = dx_coarse_mm.detach() * (float(w4) / self.span_x_mm)
@@ -8042,6 +8072,8 @@ class WaveParseGridFormerV6(nn.Module):
         include_aux: bool = True,
         return_refine_features: bool = False,
         precomputed_ncc: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        has_dividers: bool | None = None,
+        precomputed_q1: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         b, _, h_in, w_in = x.shape
         use_ckpt = self.training and torch.is_grad_enabled() and (self.use_grad_ckpt or x.device.type == "mps")
@@ -8054,7 +8086,7 @@ class WaveParseGridFormerV6(nn.Module):
         canon = torch.cat([prior, y_coord, ref_div], dim=1)  # UNWARPED canonical priors!
 
         gc_s16, gc_s8, gc_s4, div_s4, has_grid = self.grid_tokenizer(
-            rgb, ref5, ref1, ref_div, precomputed_ncc=precomputed_ncc
+            rgb, ref5, ref1, ref_div, precomputed_ncc=precomputed_ncc, has_dividers=has_dividers
         )
 
         # Pure-RGB fine encoder & pure-RGB ConvNeXt stem (ZERO ref_div contamination prior to warp!)
@@ -8133,7 +8165,14 @@ class WaveParseGridFormerV6(nn.Module):
 
         # Dual-Pass shift + SINGLE warp of pure-RGB [f4_rgb, f2_fine, f1_fine]
         f4_aligned, warped_extras, flows = self.s4_shift(
-            d_s4_ctx, rgb, ref_div, f4_rgb, has_grid, extra_feats=[f2_fine, f1_fine]
+            d_s4_ctx,
+            rgb,
+            ref_div,
+            f4_rgb,
+            has_grid,
+            extra_feats=[f2_fine, f1_fine],
+            has_dividers=has_dividers,
+            precomputed_q1=precomputed_q1,
         )
         f2_aligned, f1_aligned = warped_extras[0], warped_extras[1]
 

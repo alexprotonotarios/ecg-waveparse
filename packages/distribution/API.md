@@ -2,8 +2,9 @@
 
 | Capability | JavaScript / TypeScript | Python |
 | --- | --- | --- |
-| Configure | `new Digitizer({workspaceDir, runtimeDir?})` | `Digitizer(workspace_dir=..., runtime_dir=None)` |
-| Digitize | `await digitize(inputPath, {device?, quality?, mode?, timeoutMs?, signal?, onProgress?})` | `digitize(input_path, device="cpu", quality="fast", mode="production", timeout_ms=1800000)` |
+| Configure | `new Digitizer({workspaceDir, runtimeDir?, keepWarm?})` | `Digitizer(workspace_dir=..., runtime_dir=None, keep_warm=False)` |
+| Warm session | `keepWarm: true` + `await close()` | `with Digitizer(...) as d:` / `async with Digitizer(...) as d:` / `close()` / `await aclose()` |
+| Digitize | `await digitize(inputPath, {device?, quality?, mode?, timeoutMs?, signal?, onProgress?})` | `digitize(input_path, device="auto", quality="fast", mode="production", timeout_ms=1800000)` |
 | Async Python | — | `await digitize_async(...)` |
 | Read | `await getRun(runId)` | `get_run(run_id)` / `await get_run_async(run_id)` |
 | Interpreter evidence | `await getEvidence(runId)` | `get_evidence(run_id)` / `await get_evidence_async(run_id)` |
@@ -18,15 +19,30 @@ TypeScript declarations describe the existing engine metadata; Python TypedDict
 describes common result fields and leaves detailed evolving QA/provenance maps
 extensible.
 
+The `device` option defaults to `"auto"`, selecting Apple Silicon MPS on
+`darwin-arm64` when available and CPU on `linux-x64`. Pass `"cpu"` or `"mps"`
+to override explicitly; unsupported device strings (such as `"cuda"`) are
+rejected with `invalid_request`. The returned `waveparse.device` records the
+actual resolved compute device (`"mps"` or `"cpu"`), and
+`waveparse.requestedDevice` records the requested setting.
+
 The default `production` mode runs the MIT clean-room 3-stage digitization stack
 (or lossless vector PDF extraction) with corroborated calibration,
 reference-free physics checks, and fail-closed automatic-interpretation refusal
 gating. The `quality` option selects `"fast"` (default: `RectV5 +
-GridAlignerV10.1 + GFv7.1 ConvNeXt-Base`, `~344.7 MB`) or `"flagship"` (opt-in
-dual-backbone ensemble adding `GFv7.1 SwinV2-Base`, `+214.5 MB`, installed via
+GridAlignerV10.1 + GFv7.2 ConvNeXt-Base`, `~344.7 MB`) or `"flagship"` (opt-in
+dual-backbone ensemble adding `GFv7.2 SwinV2-Base`, `+214.5 MB`, installed via
 `ecg-waveparse setup --quality flagship`). Requesting `"flagship"` without the
 optional checkpoint installed fails closed with `runtime_unavailable`. The
 returned `waveparse.quality` records the preset used.
+
+When digitizing multiple ECGs in one process, use a persistent warm session
+(`with Digitizer(...) as d:` or `async with Digitizer(...) as d:` in Python, or
+`new Digitizer({ workspaceDir, keepWarm: true })` followed by `await d.close()`
+in JavaScript/TypeScript). A warm session keeps one isolated runner and verified
+clean-room model worker loaded in memory across sequential calls, recycling
+automatically if `quality`, `device`, or `runtimeDir` changes or a call is
+cancelled, and tearing down the entire worker process group cleanly on exit.
 
 Each completed clean-room result also records fail-closed clinical QA fields on
 both `reliability` and `digitizer.candidates[0].qa`:

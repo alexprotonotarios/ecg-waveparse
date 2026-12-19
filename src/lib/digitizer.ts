@@ -14,7 +14,7 @@ import { retainSourcePhotoDiagnostic } from "@/lib/digitizer/source-photo-fallba
 import { retainCandidateTraceDiagnostic } from "@/lib/digitizer/candidate-trace-recovery"
 import { buildProvisionalTracePlan, collectProvisionalTraceCandidates, expectedProvisionalLeads } from "@/lib/digitizer/provisional-trace-plan"
 import { applySourceTimePublication, sourceTimePublicationEligible, type PublicationUncertaintyRow, type SourceTimeManifest } from "@/lib/digitizer/source-time-publication"
-import { tryNeuralDigitizeRun } from "@/lib/neural-digitizer"
+import { tryNeuralDigitizeRun, type CleanroomWorkerSession } from "@/lib/neural-digitizer"
 import { promisify } from "node:util"
 
 import type {
@@ -317,6 +317,8 @@ type DigitizerExecutionOptions = {
   signal?: AbortSignal
   candidateMode?: "production" | "exhaustive" | "trace"
   quality?: "fast" | "flagship"
+  workerSession?: CleanroomWorkerSession
+  onResolvedDevice?: (device: string) => void
   onStage?: (stage: string, durationMs: number) => void
 }
 
@@ -384,6 +386,8 @@ export async function digitizeRun(
     const neuralResult = await tryNeuralDigitizeRun(run, verifiedSourceSha256, {
       signal: options.signal,
       quality: options.quality,
+      workerSession: options.workerSession,
+      onResolvedDevice: options.onResolvedDevice,
     })
     if (neuralResult) {
       options.onStage?.("neural_3x4_digitizer", performance.now() - neuralStarted)

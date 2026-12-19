@@ -72,6 +72,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--inspect", action="store_true")
+    parser.add_argument("--report-only", action="store_true")
     parser.add_argument(
         "--max-working-long-edge",
         type=int,
@@ -93,7 +94,10 @@ def parse_args() -> argparse.Namespace:
         parser.error(
             f"--max-working-long-edge must be at least {MIN_QUANTITATIVE_LONG_EDGE_PX}"
         )
-    if not args.inspect:
+    if args.report_only:
+        if args.report is None:
+            parser.error("--report is required when --report-only is used")
+    elif not args.inspect:
         required_outputs = (
             "prepared",
             "working_source",
@@ -110,7 +114,7 @@ def parse_args() -> argparse.Namespace:
         missing = [name for name in required_outputs if getattr(args, name) is None]
         if missing:
             parser.error(
-                "the following outputs are required unless --inspect is used: "
+                "the following outputs are required unless --inspect or --report-only is used: "
                 + ", ".join(f"--{name.replace('_', '-')}" for name in missing)
             )
     return args
@@ -1041,18 +1045,19 @@ def classify_input_quality(
 
 def write_outputs(
     source_path: Path,
-    prepared_path: Path,
-    mask_path: Path,
-    enhanced_path: Path,
-    background_path: Path,
-    trace_probability_path: Path,
-    grid_probability_path: Path,
-    exclusion_mask_path: Path,
-    geometry_corrected_path: Path,
-    artifact_preprocessed_path: Path,
+    prepared_path: Path | None,
+    mask_path: Path | None,
+    enhanced_path: Path | None,
+    background_path: Path | None,
+    trace_probability_path: Path | None,
+    grid_probability_path: Path | None,
+    exclusion_mask_path: Path | None,
+    geometry_corrected_path: Path | None,
+    artifact_preprocessed_path: Path | None,
     report_path: Path,
     max_working_long_edge: int = DEFAULT_MAX_WORKING_LONG_EDGE_PX,
     working_source_path: Path | None = None,
+    report_only: bool = False,
 ) -> None:
     image, working_image = load_working_image(
         source_path,
@@ -1070,29 +1075,33 @@ def write_outputs(
     prepared = suppress_annotations(image, mask)
     evidence = deterministic_evidence_maps(prepared, mask)
     page_geometry = detect_page_geometry(image)
-    geometry_corrected = apply_page_geometry(prepared, page_geometry)
-    corrected_mask = apply_page_geometry(
-        mask.astype(np.uint8) * 255,
-        page_geometry,
-        nearest=True,
-    ) > 0
+    if page_geometry["applied"]:
+        geometry_corrected = apply_page_geometry(prepared, page_geometry)
+        corrected_mask = apply_page_geometry(
+            mask.astype(np.uint8) * 255,
+            page_geometry,
+            nearest=True,
+        ) > 0
+        corrected_evidence = deterministic_evidence_maps(
+            geometry_corrected,
+            corrected_mask,
+        )
+    else:
+        geometry_corrected = prepared
+        corrected_mask = mask
+        corrected_evidence = evidence
     corrected_artifacts = classify_artifacts(geometry_corrected)
-    corrected_evidence = deterministic_evidence_maps(
-        geometry_corrected,
-        corrected_mask,
-    )
-    artifact_source = (
-        suppress_background_moire(
+    if corrected_artifacts["screenArtifactLikely"]:
+        artifact_source = suppress_background_moire(
             geometry_corrected,
             np.asarray(corrected_evidence["traceProbability"]),
         )
-        if corrected_artifacts["screenArtifactLikely"]
-        else geometry_corrected
-    )
-    artifact_evidence = deterministic_evidence_maps(
-        artifact_source,
-        corrected_mask,
-    )
+        artifact_evidence = deterministic_evidence_maps(
+            artifact_source,
+            corrected_mask,
+        )
+    else:
+        artifact_evidence = corrected_evidence
     artifact_eligible = bool(
         page_geometry["applied"]
         or corrected_artifacts["screenArtifactLikely"]
@@ -1113,61 +1122,72 @@ def write_outputs(
         grid_probability_p95=float(evidence["gridProbabilityP95"]),
     )
 
-    mask_preview = np.full_like(image, 248)
-    mask_preview[mask] = np.array([245, 158, 11], dtype=np.uint8)
-    mask_preview[red_pixels & mask] = np.array([220, 38, 38], dtype=np.uint8)
-    mask_preview[blue_pixels & mask] = np.array([37, 99, 235], dtype=np.uint8)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    if not report_only:
+        mask_preview = np.full_like(image, 248)
+        mask_preview[mask] = np.array([245, 158, 11], dtype=np.uint8)
+        mask_preview[red_pixels & mask] = np.array([220, 38, 38], dtype=np.uint8)
+        mask_preview[blue_pixels & mask] = np.array([37, 99, 235], dtype=np.uint8)
 
-    for destination in (
-        *([working_source_path] if working_source_path is not None else []),
-        prepared_path,
-        mask_path,
-        enhanced_path,
-        background_path,
-        trace_probability_path,
-        grid_probability_path,
-        exclusion_mask_path,
-        geometry_corrected_path,
-        artifact_preprocessed_path,
-        report_path,
-    ):
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        for destination in (
+            working_source_path,
+            prepared_path,
+            mask_path,
+            enhanced_path,
+            background_path,
+            trace_probability_path,
+            grid_probability_path,
+            exclusion_mask_path,
+            geometry_corrected_path,
+            artifact_preprocessed_path,
+        ):
+            if destination is not None:
+                destination.parent.mkdir(parents=True, exist_ok=True)
 
-    if working_source_path is not None:
-        Image.fromarray(image).save(working_source_path, format="PNG")
-    Image.fromarray(prepared).save(prepared_path, format="PNG")
-    Image.fromarray(mask_preview).save(mask_path, format="PNG")
-    Image.fromarray(
-        np.repeat(
-            np.asarray(evidence["enhanced"])[..., None],
-            3,
-            axis=2,
+        if working_source_path is not None:
+            Image.fromarray(image).save(working_source_path, format="PNG")
+        assert prepared_path is not None
+        assert mask_path is not None
+        assert enhanced_path is not None
+        assert background_path is not None
+        assert trace_probability_path is not None
+        assert grid_probability_path is not None
+        assert exclusion_mask_path is not None
+        assert geometry_corrected_path is not None
+        assert artifact_preprocessed_path is not None
+        Image.fromarray(prepared).save(prepared_path, format="PNG")
+        Image.fromarray(mask_preview).save(mask_path, format="PNG")
+        Image.fromarray(
+            np.repeat(
+                np.asarray(evidence["enhanced"])[..., None],
+                3,
+                axis=2,
+            )
+        ).save(enhanced_path, format="PNG")
+        Image.fromarray(
+            np.asarray(evidence["backgroundFlattened"])
+        ).save(background_path, format="PNG")
+        Image.fromarray(
+            np.asarray(evidence["traceProbability"])
+        ).save(trace_probability_path, format="PNG")
+        Image.fromarray(
+            np.asarray(evidence["gridProbability"])
+        ).save(grid_probability_path, format="PNG")
+        Image.fromarray(mask.astype(np.uint8) * 255).save(
+            exclusion_mask_path,
+            format="PNG",
         )
-    ).save(enhanced_path, format="PNG")
-    Image.fromarray(
-        np.asarray(evidence["backgroundFlattened"])
-    ).save(background_path, format="PNG")
-    Image.fromarray(
-        np.asarray(evidence["traceProbability"])
-    ).save(trace_probability_path, format="PNG")
-    Image.fromarray(
-        np.asarray(evidence["gridProbability"])
-    ).save(grid_probability_path, format="PNG")
-    Image.fromarray(mask.astype(np.uint8) * 255).save(
-        exclusion_mask_path,
-        format="PNG",
-    )
-    Image.fromarray(geometry_corrected).save(
-        geometry_corrected_path,
-        format="PNG",
-    )
-    Image.fromarray(
-        np.repeat(
-            np.asarray(artifact_evidence["enhanced"])[..., None],
-            3,
-            axis=2,
+        Image.fromarray(geometry_corrected).save(
+            geometry_corrected_path,
+            format="PNG",
         )
-    ).save(artifact_preprocessed_path, format="PNG")
+        Image.fromarray(
+            np.repeat(
+                np.asarray(artifact_evidence["enhanced"])[..., None],
+                3,
+                axis=2,
+            )
+        ).save(artifact_preprocessed_path, format="PNG")
 
     height, width = mask.shape
     masked_pixels = int(mask.sum())
@@ -1268,6 +1288,7 @@ def main() -> None:
         args.report,
         args.max_working_long_edge,
         working_source_path=args.working_source,
+        report_only=args.report_only,
     )
 
 

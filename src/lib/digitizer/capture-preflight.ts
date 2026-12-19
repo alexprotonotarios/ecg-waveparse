@@ -98,11 +98,6 @@ export async function preflightCaptureBytes({
     /* turbopackIgnore: true */ temporaryDirectory,
     "capture-quality.json"
   )
-  const output = (name: string) =>
-    path.join(
-      /* turbopackIgnore: true */ temporaryDirectory,
-      `${name}.png`
-    )
 
   try {
     await fs.writeFile(inputPath, bytes, { mode: 0o600 })
@@ -113,26 +108,7 @@ export async function preflightCaptureBytes({
           INPUT_PREPARER_PATH,
           "--input",
           inputPath,
-          "--prepared",
-          output("prepared"),
-          "--working-source",
-          output("working-source"),
-          "--mask",
-          output("mask"),
-          "--enhanced",
-          output("enhanced"),
-          "--background",
-          output("background"),
-          "--trace-probability",
-          output("trace-probability"),
-          "--grid-probability",
-          output("grid-probability"),
-          "--exclusion-mask",
-          output("exclusion-mask"),
-          "--geometry-corrected",
-          output("geometry-corrected"),
-          "--artifact-preprocessed",
-          output("artifact-preprocessed"),
+          "--report-only",
           "--report",
           reportPath,
         ],

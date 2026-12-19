@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runtimeId": "waveparse-0.6.0-mit",
+  "runtimeId": "waveparse-0.7.0-mit",
   "node": "22.22.2",
   "python": "3.12.9",
   "cleanroomModels": [
@@ -19,20 +19,20 @@
       "license": "MIT"
     },
     {
-      "path": "cleanroom/v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
-      "bytes": 214930482,
-      "sha256": "a91330c981acbc81e82759e1732e87c774d6fcb061205b9e362e7d0023fc6365",
-      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.6.0/waveparse-gridformer-v71-convnext-base-fp16.pt",
+      "path": "cleanroom/v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v72-convnext-base-fp16.pt",
+      "bytes": 214930610,
+      "sha256": "1e7590f9503b2330780b09341510ec483985e0d891bee6badf2f513aef7ca09a",
+      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.7.0/waveparse-gridformer-v72-convnext-base-fp16.pt",
       "license": "MIT"
     }
   ],
   "optionalModels": [
     {
       "quality": "flagship",
-      "path": "cleanroom/v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
-      "bytes": 214452947,
-      "sha256": "f15a3ba45d204cba39fe9c9ac97cf7e97d62ec09e5e5b8f8b18b9ab5d846ebe0",
-      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.6.0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
+      "path": "cleanroom/v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v72-swinv2-base-fp16.pt",
+      "bytes": 214451299,
+      "sha256": "6045acb8e38bf307de5c802aae0c56e07e75c32d11ec09baece894b79b5c6804",
+      "url": "https://github.com/alexprotonotarios/ecg-waveparse/releases/download/v0.7.0/waveparse-gridformer-v72-swinv2-base-fp16.pt",
       "license": "MIT"
     }
   ],

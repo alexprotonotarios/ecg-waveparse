@@ -94,17 +94,25 @@ for name in names:
   await fs.writeFile(path.join(scratch, 'evidence.mjs'), `import { Digitizer } from 'ecg-waveparse'; import assert from 'node:assert/strict'; const d = new Digitizer({workspaceDir:'./esm'}); assert.equal(await d.getEvidence('run_absent'),null); await assert.rejects(d.getEvidence('../escape'),{code:'invalid_request'});`);
   run(process.execPath, ['evidence.mjs']);
   for (const suffix of ['mts', 'cts']) {
-    await fs.writeFile(path.join(scratch, `consumer.${suffix}`), `import {Digitizer, type RunResult} from 'ecg-waveparse'; const digitizer = new Digitizer({workspaceDir:'./typed'}); const run: Promise<RunResult|null> = digitizer.getRun('run_absent'); void run;`);
+    await fs.writeFile(path.join(scratch, `consumer.${suffix}`), `import {Digitizer, type RunResult, type ComputeDevice} from 'ecg-waveparse'; const dev: ComputeDevice = 'auto'; const digitizer = new Digitizer({workspaceDir:'./typed', keepWarm: true}); const run: Promise<RunResult|null> = digitizer.getRun('run_absent'); void dev; void run; void digitizer.close();`);
   }
   run(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', '--target', 'ES2022', '--typeRoots', path.join(root, 'node_modules/@types'), 'consumer.mts', 'consumer.cts']);
-  run(consumerPython, ['-c', `import asyncio\nfrom ecg_waveparse import Digitizer, WaveParseError\nd=Digitizer(workspace_dir='python')\nassert d.get_run('run_absent') is None\nassert asyncio.run(d.get_run_async('run_absent')) is None\ntry: d.get_run('../escape')\nexcept WaveParseError as e: assert e.code == 'invalid_request'\nelse: raise AssertionError('unsafe ID accepted')`]);
+  run(consumerPython, ['-c', `import asyncio\nfrom ecg_waveparse import Digitizer, WaveParseError\nd=Digitizer(workspace_dir='python')\nassert d.get_run('run_absent') is None\nassert asyncio.run(d.get_run_async('run_absent')) is None\ntry: d.get_run('../escape')\nexcept WaveParseError as e: assert e.code == 'invalid_request'\nelse: raise AssertionError('unsafe ID accepted')\nwith Digitizer(workspace_dir='python-warm') as w:\n    assert w.get_run('run_absent') is None\n    assert w.get_evidence('run_absent') is None\nasync def _check_async_warm():\n    async with Digitizer(workspace_dir='python-warm-async') as w:\n        assert await w.get_run_async('run_absent') is None\n        assert await w.get_evidence_async('run_absent') is None\nasyncio.run(_check_async_warm())`]);
   await fs.writeFile(path.join(scratch, 'trace-mode.mjs'), `
 import { Digitizer } from 'ecg-waveparse'; import assert from 'node:assert/strict';
 const d = new Digitizer({workspaceDir:'./trace-mode',runtimeDir:'./absent-runtime'});
+await assert.rejects(d.digitize('absent.png',{device:'cuda'}),{code:'invalid_request'});
+await assert.rejects(d.digitize('absent.png',{device:'auto'}),{code:'runtime_unavailable'});
 await assert.rejects(d.digitize('absent.png',{mode:'invalid'}),{code:'invalid_request'});
 await assert.rejects(d.digitize('absent.png',{mode:'trace'}),{code:'runtime_unavailable'});
 await assert.rejects(d.digitize('absent.png',{quality:'invalid'}),{code:'invalid_request'});
 await assert.rejects(d.digitize('absent.png',{quality:'flagship'}),{code:'runtime_unavailable'});
+const warm = new Digitizer({workspaceDir:'./warm-js',runtimeDir:'./absent-runtime',keepWarm:true});
+try {
+  assert.equal(await warm.getRun('run_absent'), null);
+  await assert.rejects(warm.digitize('absent.png',{device:'auto'}),{code:'runtime_unavailable'});
+  assert.equal(await warm.getEvidence('run_absent'), null);
+} finally { await warm.close(); }
 `);
   run(process.execPath, ['trace-mode.mjs']);
   run(consumerPython, ['-c', `

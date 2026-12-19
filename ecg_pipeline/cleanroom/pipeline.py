@@ -10,6 +10,9 @@ vector PDF, flatbed scan, curved/wrinkled/rotated mobile phone photograph) using
 """
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import math
 import os
 import time
@@ -144,44 +147,73 @@ from ecg_pipeline.universal_layout import (
 
 DEFAULT_CLEANROOM_WEIGHTS_DIR = Path("/Volumes/SeagatePort/alex/WaveParse-CleanRoom-v1")
 
-PUBLIC_MIT_V06_RECTIFIER_CANDIDATES: tuple[str, ...] = (
+PUBLIC_MIT_V07_RECTIFIER_CANDIDATES: tuple[str, ...] = (
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-fp16.pt",
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-best-fp16.pt",
     "waveparse-grid-rectifier-v5-fp16.pt",
 )
-PUBLIC_MIT_V06_ALIGNER_CANDIDATES: tuple[str, ...] = (
+PUBLIC_MIT_V07_ALIGNER_CANDIDATES: tuple[str, ...] = (
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v101-fp16.pt",
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v10-best-fp16.pt",
     "waveparse-grid-aligner-v101-fp16.pt",
 )
-PUBLIC_MIT_V06_DECODER_CANDIDATES: tuple[str, ...] = (
-    "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
-    "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
-    "waveparse-gridformer-v71-convnext-base-fp16.pt",
+PUBLIC_MIT_V07_DECODER_CANDIDATES: tuple[str, ...] = (
+    "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v72-convnext-base-fp16.pt",
+    "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
+    "waveparse-gridformer-v72-convnext-base-fp16.pt",
 )
-PUBLIC_MIT_V06_SECONDARY_DECODER_CANDIDATES: tuple[str, ...] = (
-    "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
-    "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-latest-fp16.pt",
-    "waveparse-gridformer-v71-swinv2-base-fp16.pt",
+PUBLIC_MIT_V07_SECONDARY_DECODER_CANDIDATES: tuple[str, ...] = (
+    "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v72-swinv2-base-fp16.pt",
+    "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-best-fp16.pt",
+    "waveparse-gridformer-v72-swinv2-base-fp16.pt",
 )
-PUBLIC_MIT_V06_BILAT_DX_MM = 2.8
-PUBLIC_MIT_V06_BILAT_RANGE_MM = 0.08
+PUBLIC_MIT_V07_BILAT_DX_MM = 2.8
+PUBLIC_MIT_V07_BILAT_RANGE_MM = 0.08
+
+# Backward-compatible aliases pointing to the active pure-MIT preset
+PUBLIC_MIT_V06_RECTIFIER_CANDIDATES = PUBLIC_MIT_V07_RECTIFIER_CANDIDATES
+PUBLIC_MIT_V06_ALIGNER_CANDIDATES = PUBLIC_MIT_V07_ALIGNER_CANDIDATES
+PUBLIC_MIT_V06_DECODER_CANDIDATES = PUBLIC_MIT_V07_DECODER_CANDIDATES
+PUBLIC_MIT_V06_SECONDARY_DECODER_CANDIDATES = PUBLIC_MIT_V07_SECONDARY_DECODER_CANDIDATES
+PUBLIC_MIT_V06_BILAT_DX_MM = PUBLIC_MIT_V07_BILAT_DX_MM
+PUBLIC_MIT_V06_BILAT_RANGE_MM = PUBLIC_MIT_V07_BILAT_RANGE_MM
+
+
+def _load_cleanroom_checkpoint(weight_path: Path) -> Any:
+    """Load a clean-room .pt checkpoint, verifying SHA-256 on the exact read bytes when configured."""
+    verify_raw = os.environ.get("WAVEPARSE_VERIFY_WEIGHTS_JSON", "").strip()
+    if not verify_raw:
+        return torch.load(str(weight_path), map_location="cpu", weights_only=False)
+    expected_map = json.loads(verify_raw)
+    if not isinstance(expected_map, dict):
+        raise RuntimeError("WAVEPARSE_VERIFY_WEIGHTS_JSON must be a JSON object mapping weight paths to SHA-256 digests.")
+    resolved = str(weight_path.resolve())
+    expected = expected_map.get(resolved)
+    if not isinstance(expected, str) or not expected:
+        raise RuntimeError(f"Unregistered clean-room MIT model path refused: {resolved}")
+    if not weight_path.is_file() or weight_path.is_symlink():
+        raise RuntimeError(f"Clean-room MIT model missing or symlink refused: {weight_path}")
+    data = weight_path.read_bytes()
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise RuntimeError(f"Clean-room MIT model integrity mismatch: {weight_path.name}")
+    return torch.load(io.BytesIO(data), map_location="cpu", weights_only=False)
 
 
 def resolve_public_mit_weights(quality: str = "fast") -> dict[str, Path | None]:
-    """Resolve the v0.6.0 pure-MIT (0%-D0) hybrid model stack ('fast' solo or 'flagship' 2-backbone)."""
+    """Resolve the v0.7.0 pure-MIT (0%-D0) hybrid model stack ('fast' solo or 'flagship' 2-backbone)."""
     if quality not in ("fast", "flagship"):
         raise ValueError(f"Unsupported quality preset {quality!r}; expected 'fast' or 'flagship'.")
-    rect = resolve_cleanroom_weight(PUBLIC_MIT_V06_RECTIFIER_CANDIDATES)
-    align = resolve_cleanroom_weight(PUBLIC_MIT_V06_ALIGNER_CANDIDATES)
-    dec = resolve_cleanroom_weight(PUBLIC_MIT_V06_DECODER_CANDIDATES)
+    rect = resolve_cleanroom_weight(PUBLIC_MIT_V07_RECTIFIER_CANDIDATES)
+    align = resolve_cleanroom_weight(PUBLIC_MIT_V07_ALIGNER_CANDIDATES)
+    dec = resolve_cleanroom_weight(PUBLIC_MIT_V07_DECODER_CANDIDATES)
     sec: Path | None = None
     if quality == "flagship":
-        sec = resolve_cleanroom_weight(PUBLIC_MIT_V06_SECONDARY_DECODER_CANDIDATES)
+        sec = resolve_cleanroom_weight(PUBLIC_MIT_V07_SECONDARY_DECODER_CANDIDATES)
     missing = [p for p in (rect, align, dec, *((sec,) if sec is not None else ())) if not p.is_file()]
     if missing:
         raise FileNotFoundError(
-            f"WaveParse v0.6.0 pure-MIT ({quality}) weights missing: {', '.join(str(p) for p in missing)}. "
+            f"WaveParse v0.7.0 pure-MIT ({quality}) weights missing: {', '.join(str(p) for p in missing)}. "
             f"Run `ecg-waveparse setup{' --quality flagship' if quality == 'flagship' else ''}`."
         )
     return {
@@ -394,7 +426,7 @@ class CleanRoomGridRectifier:
         )
         if not self.weight_path.exists():
             raise FileNotFoundError(f"Clean-room grid rectifier weights missing: {self.weight_path}")
-        ckpt = torch.load(str(self.weight_path), map_location="cpu", weights_only=False)
+        ckpt = _load_cleanroom_checkpoint(self.weight_path)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         arch = ckpt.get("arch", "") if isinstance(ckpt, dict) else ""
         self.is_v5 = (arch == "WaveParseGridRectifierV5") or ("aspp32.branches.0.block.0.weight" in sd)
@@ -1314,7 +1346,7 @@ class CleanRoomLeadDecoder:
                 f"(or `{DEFAULT_CLEANROOM_WEIGHTS_DIR}`), or pass an explicit path via `--decoder-weights` "
                 f"(or `decoder_weights=...`)."
             )
-        ckpt = torch.load(str(self.weight_path), map_location="cpu", weights_only=False)
+        ckpt = _load_cleanroom_checkpoint(self.weight_path)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
         arch = ckpt.get("arch", "") if isinstance(ckpt, dict) else ""
         self.is_gridformer_v7 = arch == "WaveParseGridFormerV7"
@@ -1364,7 +1396,9 @@ class CleanRoomLeadDecoder:
                 rx_div_fine=int(cfg_v7.get("rx_div_fine", 12)),
             )
             self.use_flip_tta = True if use_flip_tta is None else bool(use_flip_tta)
-            if self.device.type == "mps":
+            if self.device.type in ("mps", "cpu"):
+                # 800x1600 ConvNeXt/SwinV2 at B>1 spikes CPU im2col RAM (~12+ GB) and thrashes L3 cache
+                # (~2x slower on CPU than B=1); B=1 is bit-exact (0 BatchNorm).
                 self.batch_size = min(self.batch_size, 1)
         elif self.is_gridformer_v6:
             self.in_chans = int(ckpt.get("inChans", 8)) if isinstance(ckpt, dict) else 8
@@ -1404,8 +1438,8 @@ class CleanRoomLeadDecoder:
                 fine_ch=v6_fine_ch,
             )
             self.use_flip_tta = True if use_flip_tta is None else bool(use_flip_tta)
-            if self.device.type == "mps":
-                # 800x1600 ConvNeXt + (24,32) co-warped fine skips uses b==1 flat gather on MPS for lean VRAM
+            if self.device.type in ("mps", "cpu"):
+                # 800x1600 ConvNeXt + (24,32) co-warped fine skips uses b==1 on MPS/CPU for lean RAM & cache locality
                 self.batch_size = min(self.batch_size, 1)
         elif self.is_page_gridformer_v1:
             self.in_chans = int(ckpt.get("inChans", 14)) if isinstance(ckpt, dict) else 14
@@ -1690,6 +1724,8 @@ class CleanRoomLeadDecoder:
         crop_x_starts_px: list[float] | None = None,
         crop_y_bases_px: list[float] | None = None,
         ncc_cache: dict[tuple[int, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
+        q1_cache: dict[tuple[int, bool], torch.Tensor] | None = None,
+        consume_shared_cache: bool = False,
     ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Decode a batch of RGB crops -> list of (sig_1250_uv, conf_1250, y_sub_active_px)."""
         H, W, L, pad = self.crop_h, self.crop_w, self.active_w, self.pad_x
@@ -1787,19 +1823,26 @@ class CleanRoomLeadDecoder:
             supports_v6_v7_fast = bool(self.is_gridformer_v7 or self.is_gridformer_v6)
             use_fast_rescue = bool(supports_v6_v7_fast and self.enable_tall_qrs_rescue and self.has_refine_1d)
             cache_dtype = torch.bfloat16 if self.device.type in ("mps", "cuda") else torch.float32
+            chunk_has_dividers: bool | None = (
+                any(bool(np.any(rdiv)) for (_, _, rdiv) in rgd_chunk)
+                if (supports_v6_v7_fast and self.in_chans == 8)
+                else None
+            )
 
             def _get_or_compute_ncc(x_in: torch.Tensor, is_flipped: bool) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
                 if (not supports_v6_v7_fast) or (ncc_cache is None) or (not hasattr(self.model, "grid_tokenizer")):
                     return None
                 ckey = (i0, is_flipped)
-                cached = ncc_cache.get(ckey)
+                cached = ncc_cache.pop(ckey, None) if consume_shared_cache else ncc_cache.get(ckey)
                 if cached is not None:
                     return cached
                 rgb_n = x_in[:, :3]
                 r5_n = x_in[:, 5:6] if x_in.shape[1] >= 6 else torch.zeros_like(x_in[:, 0:1])
                 r1_n = x_in[:, 6:7] if x_in.shape[1] >= 7 else torch.zeros_like(x_in[:, 0:1])
                 rd_n = x_in[:, 7:8] if x_in.shape[1] >= 8 else torch.zeros_like(x_in[:, 0:1])
-                raw_n, div_n, hg_n = self.model.grid_tokenizer.compute_raw_ncc(rgb_n, r5_n, r1_n, rd_n)
+                raw_n, div_n, hg_n = self.model.grid_tokenizer.compute_raw_ncc(
+                    rgb_n, r5_n, r1_n, rd_n, has_dividers=chunk_has_dividers
+                )
                 ncc_cache[ckey] = (
                     raw_n.to(device="cpu", dtype=cache_dtype),
                     div_n.to(device="cpu", dtype=cache_dtype),
@@ -1807,17 +1850,45 @@ class CleanRoomLeadDecoder:
                 )
                 return (raw_n, div_n, hg_n)
 
+            def _get_or_compute_q1(
+                x_in: torch.Tensor,
+                is_flipped: bool,
+                pre_ncc_tuple: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
+            ) -> torch.Tensor | None:
+                if (not supports_v6_v7_fast) or (q1_cache is None) or (not hasattr(self.model, "s4_shift")):
+                    return None
+                s4_mod = self.model.s4_shift
+                if not hasattr(s4_mod, "compute_pass1_q1"):
+                    return None
+                ckey = (i0, is_flipped)
+                cached_q1 = q1_cache.pop(ckey, None) if consume_shared_cache else q1_cache.get(ckey)
+                if cached_q1 is not None:
+                    return cached_q1
+                rgb_n = x_in[:, :3]
+                if pre_ncc_tuple is not None:
+                    hg_n = pre_ncc_tuple[2].to(device=rgb_n.device, dtype=torch.float32)
+                else:
+                    r5_n = x_in[:, 5:6] if x_in.shape[1] >= 6 else torch.zeros_like(x_in[:, 0:1])
+                    hg_n = (r5_n.abs().amax(dim=(1, 2, 3), keepdim=True) > 0.05).float()
+                q1_n = s4_mod.compute_pass1_q1(rgb_n, hg_n)
+                q1_cache[ckey] = q1_n.to(device="cpu", dtype=cache_dtype)
+                return q1_n
+
             rescue_orig_ctx: dict[str, torch.Tensor] | None = None
             rescue_flip_ctx: dict[str, torch.Tensor] | None = None
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type in ("mps", "cuda"))):
                 fwd_extra: dict[str, Any] = {}
                 if supports_v6_v7_fast:
                     fwd_extra["include_aux"] = False
+                    fwd_extra["has_dividers"] = chunk_has_dividers
                     if use_fast_rescue:
                         fwd_extra["return_refine_features"] = True
                     pre_ncc = _get_or_compute_ncc(x, False)
                     if pre_ncc is not None:
                         fwd_extra["precomputed_ncc"] = pre_ncc
+                    pre_q1 = _get_or_compute_q1(x, False, pre_ncc)
+                    if pre_q1 is not None:
+                        fwd_extra["precomputed_q1"] = pre_q1
                 if hm_mask_batch is not None:
                     out = self.model(x, hm_mask=hm_mask_batch, **fwd_extra)
                 else:
@@ -1841,11 +1912,15 @@ class CleanRoomLeadDecoder:
                     fwd_extra_f: dict[str, Any] = {}
                     if supports_v6_v7_fast:
                         fwd_extra_f["include_aux"] = False
+                        fwd_extra_f["has_dividers"] = chunk_has_dividers
                         if use_fast_rescue:
                             fwd_extra_f["return_refine_features"] = True
                         pre_ncc_f = _get_or_compute_ncc(xf, True)
                         if pre_ncc_f is not None:
                             fwd_extra_f["precomputed_ncc"] = pre_ncc_f
+                        pre_q1_f = _get_or_compute_q1(xf, True, pre_ncc_f)
+                        if pre_q1_f is not None:
+                            fwd_extra_f["precomputed_q1"] = pre_q1_f
                     if hm_mask_batch is not None:
                         out_f = self.model(xf, hm_mask=torch.flip(hm_mask_batch, dims=[-1]), **fwd_extra_f)
                     else:
@@ -2196,7 +2271,7 @@ class CleanRoomCropPhaseAligner:
                 f"(or `{DEFAULT_CLEANROOM_WEIGHTS_DIR}`), or pass an explicit path via `--crop-aligner-weights` "
                 f"(or `crop_aligner_weights=...`)."
             )
-        ckpt = torch.load(str(self.weight_path), map_location="cpu", weights_only=False)
+        ckpt = _load_cleanroom_checkpoint(self.weight_path)
         sd = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else (ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt)
         arch = str(ckpt.get("arch", "")) if isinstance(ckpt, dict) else ""
         self.is_grid_aligner_v10 = (arch in ("waveparse_grid_aligner_v10", "WaveParseGridAlignerV10")) or ("p2_vtf_gate" in sd)
@@ -3149,7 +3224,7 @@ class CleanRoomFullRowTimingAligner:
         self.weight_path = Path(weight_path)
         if not self.weight_path.exists():
             raise FileNotFoundError(f"Clean-room full-row timing aligner weights not found at {self.weight_path}")
-        ck = torch.load(self.weight_path, map_location="cpu", weights_only=False)
+        ck = _load_cleanroom_checkpoint(self.weight_path)
         sd = ck["model"] if "model" in ck else ck
         meta = ck.get("meta", {}) if isinstance(ck, dict) else {}
         in_ch = int(sd["stem.0.weight"].shape[1]) if "stem.0.weight" in sd else 8
@@ -3792,7 +3867,7 @@ class CleanRoomPageGridRefiner:
     def __init__(self, weights_path: Path, device: str = "auto") -> None:
         self.weight_path = Path(weights_path)
         self.device = _select_device(device)
-        ckpt = torch.load(self.weight_path, map_location="cpu", weights_only=False)
+        ckpt = _load_cleanroom_checkpoint(self.weight_path)
         state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
         self.px_per_mm = float(ckpt.get("px_per_mm", PAGE_REFINER_PX_PER_MM)) if isinstance(ckpt, dict) else PAGE_REFINER_PX_PER_MM
         self.model = WaveParsePageGridRefinerV1(
@@ -4473,6 +4548,7 @@ class WaveParseCleanRoomDigitizer:
         # both backbones in 2-backbone flagship mode whenever their crop/tokenizer geometry matches.
         shared_crops_cache: dict[str, Any] | None = None
         shared_ncc_cache: dict[tuple[int, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None
+        shared_q1_cache: dict[tuple[int, bool], torch.Tensor] | None = None
         shared_ink_od: tuple[np.ndarray, dict[str, Any]] | None = None
         if self.secondary_decoder is not None:
             d1, d2 = self.decoder, self.secondary_decoder
@@ -4512,6 +4588,17 @@ class WaveParseCleanRoomDigitizer:
                     == (t2.rx_c, t2.rx_m, t2.rx_f5, t2.rx_f1, t2.ry_c)
                 ):
                     shared_ncc_cache = {}
+                    s1 = getattr(d1.model, "s4_shift", None)
+                    s2 = getattr(d2.model, "s4_shift", None)
+                    if (
+                        s1 is not None
+                        and s2 is not None
+                        and hasattr(s1, "compute_pass1_q1")
+                        and hasattr(s2, "compute_pass1_q1")
+                        and abs(float(s1.span_x_mm) - float(s2.span_x_mm)) < 1e-6
+                        and abs(float(s1.span_y_mm) - float(s2.span_y_mm)) < 1e-6
+                    ):
+                        shared_q1_cache = {}
 
         leads_uv, confidence, orig_xy, short_ii_uv, ink_witness_info, em_telemetry = self._decode_and_assemble_for_decoder(
             self.decoder,
@@ -4536,6 +4623,8 @@ class WaveParseCleanRoomDigitizer:
             div_flags=div_flags,
             prepared_crops_cache=shared_crops_cache,
             ncc_cache=shared_ncc_cache,
+            q1_cache=shared_q1_cache,
+            consume_shared_cache=False,
             precomputed_ink_od=shared_ink_od,
         )
         tall_rescued_leads: set[str] = set(getattr(self, "_last_tall_rescued_leads", []))
@@ -4544,6 +4633,8 @@ class WaveParseCleanRoomDigitizer:
         if self.secondary_decoder is not None:
             if self.decoder.device.type == "mps" and hasattr(torch, "mps"):
                 torch.mps.empty_cache()
+            elif self.decoder.device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
             leads_b, conf_b, _, short_ii_b, _, _ = self._decode_and_assemble_for_decoder(
                 self.secondary_decoder,
                 rgb=rgb,
@@ -4567,10 +4658,14 @@ class WaveParseCleanRoomDigitizer:
                 div_flags=div_flags,
                 prepared_crops_cache=shared_crops_cache,
                 ncc_cache=shared_ncc_cache,
+                q1_cache=shared_q1_cache,
+                consume_shared_cache=True,
                 precomputed_ink_od=shared_ink_od,
             )
             if shared_ncc_cache is not None:
                 shared_ncc_cache.clear()
+            if shared_q1_cache is not None:
+                shared_q1_cache.clear()
             if shared_crops_cache is not None:
                 shared_crops_cache.clear()
             tall_rescued_leads.update(getattr(self, "_last_tall_rescued_leads", []))
@@ -4686,6 +4781,8 @@ class WaveParseCleanRoomDigitizer:
         align_ytops_mm: list[float] | None = None,
         prepared_crops_cache: dict[str, Any] | None = None,
         ncc_cache: dict[tuple[int, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
+        q1_cache: dict[tuple[int, bool], torch.Tensor] | None = None,
+        consume_shared_cache: bool = False,
         precomputed_ink_od: tuple[np.ndarray, dict[str, Any]] | None = None,
     ) -> tuple[
         dict[str, np.ndarray],
@@ -4922,6 +5019,8 @@ class WaveParseCleanRoomDigitizer:
             "row_step_mm": row_step_mm,
             "ref_grids": crops_ref_grid if decoder.is_grid_locked else None,
             "ncc_cache": ncc_cache,
+            "q1_cache": q1_cache,
+            "consume_shared_cache": consume_shared_cache,
         }
         if bool(getattr(decoder, "is_grid_ref_v8", False)):
             decode_kwargs["ref_grids_dual"] = crops_ref_dual

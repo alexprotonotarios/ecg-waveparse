@@ -1,8 +1,9 @@
-import { execFile } from "node:child_process"
-import { createHash } from "node:crypto"
+import { execFile, spawn, type ChildProcessByStdio } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { promises as fs } from "node:fs"
 import path from "node:path"
+import type { Readable, Writable } from "node:stream"
 import { promisify } from "node:util"
 
 import {
@@ -36,6 +37,14 @@ function resolveCleanroomScriptPath(): string {
 
 export type CleanroomQuality = "fast" | "flagship"
 
+export class CleanroomRuntimeIntegrityError extends Error {
+  readonly code = "runtime_unavailable"
+  constructor(message: string) {
+    super(message)
+    this.name = "CleanroomRuntimeIntegrityError"
+  }
+}
+
 type ResolvedCleanroomWeights = {
   rectifier: string
   cropAligner: string | null
@@ -66,62 +75,80 @@ function resolveCleanroomWeights(quality: CleanroomQuality = "fast"): ResolvedCl
     return null
   }
 
-  // Primary v0.6.0 pure-MIT (0%-D0) hybrid stack:
-  //   Fast Solo (~329 MiB): RectV5 + GridAlignerV10.1 (bilat 2.8/0.08) + GFv7.1 ConvNeXt-Base
-  //   Flagship 2BB (+205 MiB): adds GFv7.1 SwinV2-Base for dual-backbone ensemble & selective-QA
-  const v06RectNames = [
+  // Primary v0.7.0 pure-MIT (0%-D0) hybrid stack (Cycle 27 GFv7.2), falling back to v0.6.0 GFv7.1 only if v0.7.0 absent:
+  //   Fast Solo (~329 MiB): RectV5 + GridAlignerV10.1 (bilat 2.8/0.08) + GFv7.2 ConvNeXt-Base
+  //   Flagship 2BB (+205 MiB): adds GFv7.2 SwinV2-Base for dual-backbone ensemble & selective-QA
+  const rectV5Names = [
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-fp16.pt",
     "v3/grid-rectifier-v5-zerod0/waveparse-grid-rectifier-v5-best-fp16.pt",
     "waveparse-grid-rectifier-v5-fp16.pt",
   ]
-  const v06AlignNames = [
+  const alignV101Names = [
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v101-fp16.pt",
     "v3/grid-aligner-v101-adfcliff-zerod0/waveparse-grid-aligner-v10-best-fp16.pt",
     "waveparse-grid-aligner-v101-fp16.pt",
   ]
-  const v06DecNames = [
-    "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
-    "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
-    "waveparse-gridformer-v71-convnext-base-fp16.pt",
-  ]
-  const v06SecDecNames = [
-    "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
-    "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-latest-fp16.pt",
-    "waveparse-gridformer-v71-swinv2-base-fp16.pt",
+  const decoderFamilies = [
+    {
+      primary: [
+        "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v72-convnext-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v72-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
+        "waveparse-gridformer-v72-convnext-base-fp16.pt",
+      ],
+      secondary: [
+        "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v72-swinv2-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v72-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-best-fp16.pt",
+        "waveparse-gridformer-v72-swinv2-base-fp16.pt",
+      ],
+    },
+    {
+      primary: [
+        "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v71-convnext-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v71-convnext-base-zerod0/waveparse-gridformer-v7-convnext-base-best-fp16.pt",
+        "waveparse-gridformer-v71-convnext-base-fp16.pt",
+      ],
+      secondary: [
+        "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v71-swinv2-base-fp16.pt",
+        "v3/lead-decoder-gridformer-v71-swinv2-base-zerod0/waveparse-gridformer-v7-swin-v2-b-latest-fp16.pt",
+        "waveparse-gridformer-v71-swinv2-base-fp16.pt",
+      ],
+    },
   ]
 
-  let v06Rect: string | null = null
-  let v06Align: string | null = null
-  let v06Dec: string | null = null
-  let v06Sec: string | null = null
-  for (const r of roots) {
-    if (!v06Rect) v06Rect = firstExisting(r, v06RectNames)
-    if (!v06Align) v06Align = firstExisting(r, v06AlignNames)
-    if (!v06Dec) v06Dec = firstExisting(r, v06DecNames)
-    if (!v06Sec) v06Sec = firstExisting(r, v06SecDecNames)
-    if (v06Rect && v06Align && v06Dec) {
-      if (quality === "flagship") {
-        if (v06Sec) {
-          return {
-            rectifier: v06Rect,
-            cropAligner: v06Align,
-            decoder: v06Dec,
-            secondaryDecoder: v06Sec,
-            bilatDxMm: 2.8,
-            bilatRangeMm: 0.08,
-            quality: "flagship",
+  for (const family of decoderFamilies) {
+    let rect: string | null = null
+    let align: string | null = null
+    let dec: string | null = null
+    let sec: string | null = null
+    for (const r of roots) {
+      if (!rect) rect = firstExisting(r, rectV5Names)
+      if (!align) align = firstExisting(r, alignV101Names)
+      if (!dec) dec = firstExisting(r, family.primary)
+      if (!sec) sec = firstExisting(r, family.secondary)
+      if (rect && align && dec) {
+        if (quality === "flagship") {
+          if (sec) {
+            return {
+              rectifier: rect,
+              cropAligner: align,
+              decoder: dec,
+              secondaryDecoder: sec,
+              bilatDxMm: 2.8,
+              bilatRangeMm: 0.08,
+              quality: "flagship",
+            }
           }
+          continue
         }
-        continue
-      }
-      return {
-        rectifier: v06Rect,
-        cropAligner: v06Align,
-        decoder: v06Dec,
-        secondaryDecoder: null,
-        bilatDxMm: 2.8,
-        bilatRangeMm: 0.08,
-        quality: "fast",
+        return {
+          rectifier: rect,
+          cropAligner: align,
+          decoder: dec,
+          secondaryDecoder: null,
+          bilatDxMm: 2.8,
+          bilatRangeMm: 0.08,
+          quality: "fast",
+        }
       }
     }
   }
@@ -330,8 +357,331 @@ async function signedAsset(
   }
 }
 
+const RUNTIME_INTEGRITY_EXIT_CODE = 78
+
+function buildCleanroomWeightArgs(
+  cleanroomWeights: ResolvedCleanroomWeights | null
+): string[] {
+  if (!cleanroomWeights) return []
+  return [
+    "--quality",
+    cleanroomWeights.quality,
+    "--rectifier-weights",
+    cleanroomWeights.rectifier,
+    ...(cleanroomWeights.cropAligner
+      ? ["--crop-aligner-weights", cleanroomWeights.cropAligner]
+      : []),
+    "--decoder-weights",
+    cleanroomWeights.decoder,
+    ...(cleanroomWeights.secondaryDecoder
+      ? ["--secondary-decoder-weights", cleanroomWeights.secondaryDecoder]
+      : []),
+    ...(cleanroomWeights.bilatDxMm > 0
+      ? [
+          "--aligner-bilat-dx-mm",
+          String(cleanroomWeights.bilatDxMm),
+          "--aligner-bilat-range-mm",
+          String(cleanroomWeights.bilatRangeMm),
+        ]
+      : []),
+  ]
+}
+
+function buildCleanroomSubprocessEnv(requestedDevice?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PYTHONPATH: [RESOURCE_ROOT, WORKSPACE_ROOT, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+    PYTORCH_ENABLE_MPS_FALLBACK: "1",
+    MPLBACKEND: "Agg",
+  }
+  if (process.platform === "darwin" && requestedDevice === "cpu") {
+    env.MallocLargeCache = "0"
+  }
+  return env
+}
+
+function extractIntegrityError(stderr: string | undefined, code: number | string | undefined): string | null {
+  const text = typeof stderr === "string" ? stderr : ""
+  const idx = text.lastIndexOf("WAVEPARSE_RUNTIME_INTEGRITY_ERROR:")
+  if (idx >= 0) {
+    return text.slice(idx + "WAVEPARSE_RUNTIME_INTEGRITY_ERROR:".length).trim().split("\n")[0] || "Runtime integrity verification failed."
+  }
+  if (code === RUNTIME_INTEGRITY_EXIT_CODE) {
+    return text.trim().slice(-2000) || "Runtime integrity verification failed."
+  }
+  return null
+}
+
 /**
- * Attempt end-to-end neural 3x4 digitization (DenseGrid TPS + CoaT/VGG19 or Stage 2).
+ * Persistent warm Python worker keeping Clean-Room MIT models and RapidOCR loaded
+ * in memory across consecutive `digitize()` calls inside a single session.
+ */
+export class CleanroomWorkerSession {
+  private child: ChildProcessByStdio<Writable, Readable, Readable> | null = null
+  private configKey: string | null = null
+  private buffer = ""
+  private stderrTail = ""
+  private pending: {
+    resolve: (msg: Record<string, unknown>) => void
+    reject: (err: Error) => void
+  } | null = null
+  private readyPromise: Promise<void> | null = null
+
+  private killGroup(child: ChildProcessByStdio<Writable, Readable, Readable>, sig: NodeJS.Signals) {
+    try {
+      if (child.pid) {
+        if (process.platform !== "win32") process.kill(-child.pid, sig)
+        else child.kill(sig)
+      }
+    } catch {
+      /* Already exited. */
+    }
+  }
+
+  private async ensureStarted(
+    pyPath: string,
+    scriptPath: string,
+    device: string,
+    cleanroomWeights: ResolvedCleanroomWeights | null
+  ): Promise<void> {
+    const env = buildCleanroomSubprocessEnv(device)
+    const key = JSON.stringify([
+      pyPath,
+      scriptPath,
+      device,
+      cleanroomWeights,
+      env.WAVEPARSE_VERIFY_RUNTIME_ENV ?? "",
+      env.WAVEPARSE_VERIFY_WEIGHTS_JSON ?? "",
+      env.WAVEPARSE_OCR_MODELS_JSON ?? "",
+      env.WAVEPARSE_EXPECTED_PYTHON ?? "",
+    ])
+
+    if (this.child && this.child.exitCode === null && !this.child.killed && this.configKey === key) {
+      if (this.readyPromise) await this.readyPromise
+      return
+    }
+
+    await this.close()
+
+    const args = [
+      scriptPath,
+      "--worker-stdio",
+      "--device",
+      device,
+      ...buildCleanroomWeightArgs(cleanroomWeights),
+      "--export-wfdb",
+      "--export-json",
+    ]
+    const child = spawn(pyPath, args, {
+      cwd: WORKSPACE_ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+      env,
+    })
+    this.child = child
+    this.configKey = key
+    this.buffer = ""
+    this.stderrTail = ""
+
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-8192)
+    })
+    child.stdin.on("error", () => {
+      /* Close handler reports the failure. */
+    })
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      this.buffer += chunk
+      let nl: number
+      while ((nl = this.buffer.indexOf("\n")) >= 0) {
+        const line = this.buffer.slice(0, nl).trim()
+        this.buffer = this.buffer.slice(nl + 1)
+        if (!line) continue
+        try {
+          const msg = JSON.parse(line) as Record<string, unknown>
+          const waiter = this.pending
+          if (waiter) {
+            this.pending = null
+            waiter.resolve(msg)
+          }
+        } catch (err) {
+          const waiter = this.pending
+          if (waiter) {
+            this.pending = null
+            waiter.reject(err instanceof Error ? err : new Error(String(err)))
+          }
+        }
+      }
+    })
+    child.on("close", (code) => {
+      if (this.child === child) {
+        this.child = null
+        this.configKey = null
+        this.readyPromise = null
+      }
+      const waiter = this.pending
+      if (waiter) {
+        this.pending = null
+        const integrityMsg = extractIntegrityError(this.stderrTail, code ?? undefined)
+        if (integrityMsg) {
+          waiter.reject(new CleanroomRuntimeIntegrityError(integrityMsg))
+        } else {
+          waiter.reject(new Error(this.stderrTail.trim() || `Clean-room worker exited with code ${code}.`))
+        }
+      }
+    })
+    child.on("error", (err) => {
+      if (this.child === child) {
+        this.child = null
+        this.configKey = null
+        this.readyPromise = null
+      }
+      const waiter = this.pending
+      if (waiter) {
+        this.pending = null
+        waiter.reject(err)
+      }
+    })
+
+    this.readyPromise = new Promise<void>((resolve, reject) => {
+      this.pending = {
+        resolve: (msg) => {
+          if (msg.type === "ready") {
+            resolve()
+          } else if (msg.type === "fatal" && msg.code === "runtime_unavailable") {
+            reject(new CleanroomRuntimeIntegrityError(String(msg.error ?? "Runtime integrity verification failed.")))
+          } else {
+            reject(new Error(String(msg.error ?? `Unexpected worker startup message: ${JSON.stringify(msg)}`)))
+          }
+        },
+        reject,
+      }
+    })
+
+    try {
+      await this.readyPromise
+    } catch (err) {
+      await this.close()
+      throw err
+    }
+  }
+
+  async digitize(params: {
+    pyPath: string
+    scriptPath: string
+    device: string
+    cleanroomWeights: ResolvedCleanroomWeights | null
+    sourcePath: string
+    exportsDir: string
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (params.signal?.aborted) {
+      throw new Error("cancelled")
+    }
+    await this.ensureStarted(params.pyPath, params.scriptPath, params.device, params.cleanroomWeights)
+    const child = this.child
+    if (!child || child.exitCode !== null) {
+      throw new Error("Clean-room worker is not running.")
+    }
+
+    const reqId = randomUUID()
+    let aborted = false
+    const onAbort = () => {
+      aborted = true
+      void this.forceReset()
+    }
+    params.signal?.addEventListener("abort", onAbort, { once: true })
+    try {
+      const msg = await new Promise<Record<string, unknown>>((resolve, reject) => {
+        if (params.signal?.aborted) {
+          reject(new Error("cancelled"))
+          return
+        }
+        this.pending = { resolve, reject }
+        child.stdin.write(
+          JSON.stringify({
+            type: "digitize",
+            id: reqId,
+            input: params.sourcePath,
+            outDir: params.exportsDir,
+            exportWfdb: true,
+            exportJson: true,
+          }) + "\n"
+        )
+      })
+      if (msg.type === "error") {
+        throw new Error(String(msg.error ?? "Clean-room worker digitization failed."))
+      }
+      if (msg.type !== "ok") {
+        throw new Error(`Unexpected clean-room worker response: ${JSON.stringify(msg)}`)
+      }
+    } catch (err) {
+      if (aborted || params.signal?.aborted) {
+        throw new Error("cancelled")
+      }
+      throw err
+    } finally {
+      params.signal?.removeEventListener("abort", onAbort)
+    }
+  }
+
+  private async forceReset(): Promise<void> {
+    const child = this.child
+    this.child = null
+    this.configKey = null
+    this.readyPromise = null
+    const waiter = this.pending
+    if (waiter) {
+      this.pending = null
+      waiter.reject(new Error("cancelled"))
+    }
+    if (child && child.exitCode === null) {
+      this.killGroup(child, "SIGTERM")
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => {
+          this.killGroup(child, "SIGKILL")
+          resolve()
+        }, 3000)
+        t.unref()
+        child.once("close", () => {
+          clearTimeout(t)
+          resolve()
+        })
+      })
+    }
+  }
+
+  async close(): Promise<void> {
+    const child = this.child
+    this.child = null
+    this.configKey = null
+    this.readyPromise = null
+    if (!child || child.exitCode !== null) return
+    try {
+      child.stdin.write(JSON.stringify({ type: "shutdown" }) + "\n")
+      child.stdin.end()
+    } catch {
+      /* Ignore broken pipe on close. */
+    }
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        this.killGroup(child, "SIGTERM")
+        const t2 = setTimeout(() => {
+          this.killGroup(child, "SIGKILL")
+          resolve()
+        }, 2000)
+        t2.unref()
+      }, 3000)
+      t.unref()
+      child.once("close", () => {
+        clearTimeout(t)
+        resolve()
+      })
+    })
+  }
+}
+
+/**
+ * Attempt end-to-end neural 3x4 digitization (Clean-Room MIT or DenseGrid TPS + CoaT/VGG19 / Stage 2).
  *
  * Returns `null` when the engine is disabled/unavailable OR when the image is not a
  * standard 3x4+rhythm-II layout (exit code 3), allowing the caller to fall back cleanly
@@ -340,7 +690,12 @@ async function signedAsset(
 export async function tryNeuralDigitizeRun(
   run: RunRecord,
   verifiedSourceSha256: string,
-  options: { signal?: AbortSignal; quality?: CleanroomQuality } = {}
+  options: {
+    signal?: AbortSignal
+    quality?: CleanroomQuality
+    workerSession?: CleanroomWorkerSession
+    onResolvedDevice?: (device: string) => void
+  } = {}
 ): Promise<Partial<RunRecord> | null> {
   const requestedQuality: CleanroomQuality = options.quality ?? "fast"
   const decoderMode = configuredNeuralDecoderMode(requestedQuality)
@@ -355,81 +710,85 @@ export async function tryNeuralDigitizeRun(
   const startedAt = performance.now()
   const pyPath = resolveNeuralPythonPath()
   const cleanroomWeights = decoderMode === "cleanroom" ? resolveCleanroomWeights(requestedQuality) : null
-  const args =
-    decoderMode === "cleanroom"
-      ? [
-          resolveCleanroomScriptPath(),
-          sourcePath,
-          "--out-dir",
-          exportsDir,
-          "--device",
-          process.env.ECG_DIGITIZER_DEVICE ?? "auto",
-          ...(cleanroomWeights
-            ? [
-                "--quality",
-                cleanroomWeights.quality,
-                "--rectifier-weights",
-                cleanroomWeights.rectifier,
-                ...(cleanroomWeights.cropAligner
-                  ? ["--crop-aligner-weights", cleanroomWeights.cropAligner]
-                  : []),
-                "--decoder-weights",
-                cleanroomWeights.decoder,
-                ...(cleanroomWeights.secondaryDecoder
-                  ? ["--secondary-decoder-weights", cleanroomWeights.secondaryDecoder]
-                  : []),
-                ...(cleanroomWeights.bilatDxMm > 0
-                  ? [
-                      "--aligner-bilat-dx-mm",
-                      String(cleanroomWeights.bilatDxMm),
-                      "--aligner-bilat-range-mm",
-                      String(cleanroomWeights.bilatRangeMm),
-                    ]
-                  : []),
-              ]
-            : []),
-          "--export-wfdb",
-          "--export-json",
-        ]
-      : [
-          NEURAL_SCRIPT_PATH,
-          sourcePath,
-          "--out-dir",
-          exportsDir,
-          "--decoder",
-          decoderMode,
-          "--layout",
-          path.extname(sourcePath).toLowerCase() === ".pdf" ? "auto" : "3x4",
-          "--export-wfdb",
-          "--export-json",
-        ]
+  const requestedDevice = process.env.ECG_DIGITIZER_DEVICE ?? "auto"
 
-  try {
-    await execFileAsync(pyPath, args, {
-      cwd: WORKSPACE_ROOT,
-      signal: options.signal,
-      maxBuffer: 10 * 1024 * 1024,
-      env: {
-        ...process.env,
-        PYTHONPATH: [RESOURCE_ROOT, WORKSPACE_ROOT, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
-        PYTORCH_ENABLE_MPS_FALLBACK: "1",
-        MPLBACKEND: "Agg",
-      },
-    })
-  } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? (error as { code?: number | string }).code
-        : undefined
-    // Exit code 3 = explicit LayoutNotSupportedError (e.g., 6x2 scan) -> clean fallback
-    if (code === 3) {
+  if (decoderMode === "cleanroom" && options.workerSession) {
+    try {
+      await options.workerSession.digitize({
+        pyPath,
+        scriptPath: resolveCleanroomScriptPath(),
+        device: requestedDevice,
+        cleanroomWeights,
+        sourcePath,
+        exportsDir,
+        signal: options.signal,
+      })
+    } catch (error) {
+      if (error instanceof CleanroomRuntimeIntegrityError) {
+        throw error
+      }
+      if (options.signal?.aborted) {
+        throw error
+      }
       return null
     }
-    // Any abort must propagate; unexpected errors also fall back gracefully so uploads are never bricked
-    if (options.signal?.aborted) {
-      throw error
+  } else {
+    const args =
+      decoderMode === "cleanroom"
+        ? [
+            resolveCleanroomScriptPath(),
+            sourcePath,
+            "--out-dir",
+            exportsDir,
+            "--device",
+            requestedDevice,
+            ...buildCleanroomWeightArgs(cleanroomWeights),
+            "--export-wfdb",
+            "--export-json",
+          ]
+        : [
+            NEURAL_SCRIPT_PATH,
+            sourcePath,
+            "--out-dir",
+            exportsDir,
+            "--decoder",
+            decoderMode,
+            "--layout",
+            path.extname(sourcePath).toLowerCase() === ".pdf" ? "auto" : "3x4",
+            "--export-wfdb",
+            "--export-json",
+          ]
+
+    try {
+      await execFileAsync(pyPath, args, {
+        cwd: WORKSPACE_ROOT,
+        signal: options.signal,
+        maxBuffer: 10 * 1024 * 1024,
+        env: buildCleanroomSubprocessEnv(requestedDevice),
+      })
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? (error as { code?: number | string }).code
+          : undefined
+      const stderr =
+        typeof error === "object" && error !== null && "stderr" in error
+          ? String((error as { stderr?: unknown }).stderr ?? "")
+          : undefined
+      const integrityMsg = extractIntegrityError(stderr, code)
+      if (integrityMsg) {
+        throw new CleanroomRuntimeIntegrityError(integrityMsg)
+      }
+      // Exit code 3 = explicit LayoutNotSupportedError (e.g., 6x2 scan) -> clean fallback
+      if (code === 3) {
+        return null
+      }
+      // Any abort must propagate; unexpected errors also fall back gracefully so uploads are never bricked
+      if (options.signal?.aborted) {
+        throw error
+      }
+      return null
     }
-    return null
   }
 
   const metadataPath = path.join(exportsDir, "metadata.json")
@@ -439,6 +798,9 @@ export async function tryNeuralDigitizeRun(
   const provenancePath = path.join(preprocessingDir, "provenance.json")
   await fs.writeFile(provenancePath, rawMeta, "utf8")
   const meta = JSON.parse(rawMeta) as NeuralMetadata
+  if (meta.decoder?.device) {
+    options.onResolvedDevice?.(meta.decoder.device)
+  }
   const [sourceHeight, sourceWidth] = meta.inputShapeHW
   const cq = meta.clinicalQuality
   const layout = meta.layout ?? "standard_3x4_with_r1"

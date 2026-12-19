@@ -185,6 +185,11 @@ class _DualPassGridShift2DV7(nn.Module):
         nn.init.normal_(self.p2_y[-1].weight, std=float(shift_init_std) * 0.5)
         nn.init.zeros_(self.p2_y[-1].bias)
 
+    @torch.no_grad()
+    def compute_pass1_q1(self, rgb: torch.Tensor, has_grid: torch.Tensor) -> torch.Tensor:
+        """Compute zero-parameter Pass-1 quadrature map reusable across flagship backbones."""
+        return _extract_quad_v6_s4(rgb, has_grid, self.span_x_mm, self.span_y_mm, mode="pass1")
+
     def forward(
         self,
         ctx_s4: torch.Tensor,
@@ -195,6 +200,8 @@ class _DualPassGridShift2DV7(nn.Module):
         *,
         extra_feats: list[torch.Tensor] | None = None,
         bypass: bool = False,
+        has_dividers: bool | None = None,
+        precomputed_q1: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, list[torch.Tensor], dict[str, torch.Tensor]]:
         b, _, h4, w4 = feat_s4.shape
         _, _, h_in, w_in = rgb.shape
@@ -217,7 +224,11 @@ class _DualPassGridShift2DV7(nn.Module):
 
         # Pass 1
         with torch.no_grad():
-            q1 = _extract_quad_v6_s4(rgb, has_grid, self.span_x_mm, self.span_y_mm, mode="pass1")
+            q1 = (
+                precomputed_q1.to(device=dev)
+                if precomputed_q1 is not None
+                else _extract_quad_v6_s4(rgb, has_grid, self.span_x_mm, self.span_y_mm, mode="pass1")
+            )
             if q1.shape[-2:] != (h4, w4):
                 q1 = F.interpolate(q1, size=(h4, w4), mode="bilinear", align_corners=False)
         q1_f = self.q1_proj(q1.to(feat_s4.dtype)) * hg_d
@@ -257,12 +268,15 @@ class _DualPassGridShift2DV7(nn.Module):
             rgb_al = GridGuidedShift2D._mps_bilinear_warp_2d(rgb.float(), dx_c_rgb, dy_c_rgb)
             rgb_al = hg * rgb_al + (1.0 - hg) * rgb.float()
             q2 = _extract_quad_v6_s4(rgb_al, has_grid, self.span_x_mm, self.span_y_mm, mode="pass2")
-            k_al = _fixed_black_k_2ch(rgb_al)
-            cdiv_f = _sym_div_ncc_1d_x(ref_div.float(), k_al, self.rx_div_fine, (4, 4), (5, 3)) * hg
             if q2.shape[-2:] != (h4, w4):
                 q2 = F.interpolate(q2, size=(h4, w4), mode="bilinear", align_corners=False)
-            if cdiv_f.shape[-2:] != (h4, w4):
-                cdiv_f = F.interpolate(cdiv_f, size=(h4, w4), mode="bilinear", align_corners=False)
+            if has_dividers is False:
+                cdiv_f = torch.zeros((b, 2 * (2 * self.rx_div_fine + 1), h4, w4), device=dev, dtype=torch.float32)
+            else:
+                k_al = _fixed_black_k_2ch(rgb_al)
+                cdiv_f = _sym_div_ncc_1d_x(ref_div.float(), k_al, self.rx_div_fine, (4, 4), (5, 3)) * hg
+                if cdiv_f.shape[-2:] != (h4, w4):
+                    cdiv_f = F.interpolate(cdiv_f, size=(h4, w4), mode="bilinear", align_corners=False)
             p2_in = torch.cat([q2, cdiv_f], dim=1)
 
         dx_c_s4_px = dx_coarse_mm.detach() * (float(w4) / self.span_x_mm)
@@ -619,6 +633,8 @@ class WaveParseGridFormerV7(nn.Module):
         include_aux: bool = True,
         return_refine_features: bool = False,
         precomputed_ncc: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        has_dividers: bool | None = None,
+        precomputed_q1: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         b, _, h_in, w_in = x.shape
         use_ckpt = self.training and torch.is_grad_enabled() and (self.use_grad_ckpt or x.device.type == "mps")
@@ -632,7 +648,7 @@ class WaveParseGridFormerV7(nn.Module):
         canon5 = torch.cat([prior, y_coord, ref5, ref1, ref_div], dim=1)
 
         gc_s16, gc_s8, gc_s4, div_s4, has_grid = self.grid_tokenizer(
-            rgb, ref5, ref1, ref_div, precomputed_ncc=precomputed_ncc
+            rgb, ref5, ref1, ref_div, precomputed_ncc=precomputed_ncc, has_dividers=has_dividers
         )
 
         rgb_fine = (rgb - 0.5) * 2.0
@@ -718,6 +734,8 @@ class WaveParseGridFormerV7(nn.Module):
             has_grid,
             extra_feats=[d_s8, f2_fine, f1_fine],
             bypass=bypass_s4_shift,
+            has_dividers=has_dividers,
+            precomputed_q1=precomputed_q1,
         )
         d_s8_aligned, f2_aligned, f1_aligned = warped_extras[0], warped_extras[1], warped_extras[2]
 
